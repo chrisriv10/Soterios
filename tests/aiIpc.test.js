@@ -11,6 +11,7 @@ const { describe, it, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('http');
 const Module = require('module');
+const logger = require('../src/utils/logger');
 
 const originalLoad = Module._load;
 const fakeIpcMain = {
@@ -155,6 +156,35 @@ describe('ai:chat terminal request state', () => {
       assert.equal(terminal.length, 1);
       assert.equal(terminal[0].type, 'done');
     } finally {
+      fake.server.close();
+    }
+  });
+});
+
+describe('ai:status failure details', () => {
+  it('logs technical Ollama errors locally and omits them from the renderer response', async () => {
+    const fake = await startFakeOllama([]);
+    const originalWarn = logger.warn;
+    const warnings = [];
+    logger.warn = (...args) => warnings.push(args);
+    try {
+      fakeIpcMain.handlers = {};
+      register(null, {
+        db: makeDb(`http://127.0.0.1:${fake.port}`),
+        toolRegistry: null,
+        firewallManager: null,
+        processInspector: null,
+        scanEngine: null,
+      });
+
+      const result = await fakeIpcMain.handlers['ai:status']();
+      assert.equal(result.ok, false);
+      assert.equal(result.running, false);
+      assert.equal(Object.hasOwn(result, 'error'), false);
+      assert.match(warnings[0][0], /Ollama status check failed/);
+      assert.match(warnings[0][1].error, /HTTP 404/);
+    } finally {
+      logger.warn = originalWarn;
       fake.server.close();
     }
   });

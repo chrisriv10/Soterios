@@ -196,14 +196,15 @@ summary:focus-visible {
   padding: 0 1.1rem;
   border: 1px solid var(--brand-blue);
   border-radius: 8px;
-  background: var(--brand-blue);
+  background-color: var(--brand-blue);
+  background-image: none;
   color: #fff;
   font-size: .88rem;
   font-weight: 650;
   text-decoration: none;
   transition: background .2s ease, border-color .2s ease;
 }
-.nav-download:hover { border-color: var(--brand-blue-hover); background: var(--brand-blue-hover); }
+.nav-download:hover { border-color: var(--brand-blue-hover); background-color: var(--brand-blue-hover); }
 .menu-toggle { display: none; }
 
 .hero {
@@ -233,6 +234,12 @@ summary:focus-visible {
   gap: clamp(2rem, 4vw, 4rem);
 }
 .hero-copy { min-width: 0; }
+@media (min-width: 981px) {
+  .hero:not(.feedback-hero) .hero-copy {
+    position: relative;
+    top: clamp(-7.5rem, -9vw, -5rem);
+  }
+}
 .eyebrow {
   display: flex;
   align-items: center;
@@ -290,15 +297,19 @@ summary:focus-visible {
 .button:hover { transform: translateY(-2px); }
 .button-primary {
   border-color: var(--brand-blue);
-  background: var(--brand-blue);
+  background-color: var(--brand-blue);
+  background-image: none;
   box-shadow: 0 8px 25px rgba(0, 109, 252, .24), inset 0 1px rgba(255, 255, 255, .28);
   color: #fff;
 }
+.button-primary.button-download { background-color: var(--brand-blue); background-image: none; }
 .button-primary:hover {
   border-color: var(--brand-blue-hover);
-  background: var(--brand-blue-hover);
+  background-color: var(--brand-blue-hover);
+  background-image: none;
   box-shadow: 0 12px 30px rgba(0, 95, 219, .3), inset 0 1px rgba(255, 255, 255, .3);
 }
+.button-primary.button-download:hover { background-color: var(--brand-blue-hover); }
 .text-link { display: inline-flex; align-items: center; gap: .5rem; font-weight: 650; text-decoration: none; }
 .text-link-light { color: var(--night-ink); }
 .text-link-dark { color: #245f8a; }

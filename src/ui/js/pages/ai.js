@@ -159,9 +159,9 @@ window.Pages.ai = {
       select.innerHTML = `<option value="">${escapeHtml(this.t('ai.noModels'))}</option>`;
       banner.style.display = 'block';
       banner.className = 'ai-status-banner ai-status-error';
-      const errorText = result.error || this.t('ai.offline');
-      banner.innerHTML = `<strong>${escapeHtml(this.t('ai.offline'))}</strong> ${escapeHtml(errorText)}<br>
-        ${escapeHtml(this.t('ai.offlineHint'))} <a href="#" id="aiDownloadLink">ollama.com/download</a>`;
+      banner.innerHTML = `<strong>${escapeHtml(this.t('ai.offline'))}</strong><br>
+        ${escapeHtml(this.t('ai.offlineHint'))}<br>
+        <a href="#" id="aiDownloadLink">ollama.com/download</a>`;
       const downloadLink = banner.querySelector('#aiDownloadLink');
       if (downloadLink) {
         downloadLink.addEventListener('click', (event) => {

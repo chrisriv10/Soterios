@@ -1,6 +1,7 @@
 'use strict';
 
 const { ipcMain } = require('electron');
+const logger = require('../../utils/logger');
 const {
   DEFAULT_HOST,
   normalizeHost,
@@ -45,19 +46,25 @@ function getConfig(db) {
 
 function register(mainWindow, { db, toolRegistry, firewallManager, processInspector, scanEngine }) {
   ipcMain.handle('ai:status', async () => {
-    const { host } = getConfig(db);
-    if (!isValidHost(host)) {
-      return { ok: false, running: false, error: `Invalid Ollama host: ${host}` };
+    try {
+      const { host } = getConfig(db);
+      if (!isValidHost(host)) {
+        logger.warn('Ollama status check rejected an invalid local address');
+        return { ok: false, running: false, version: '', models: [] };
+      }
+      const tags = await fetchModelTags(host, { timeoutMs: 4000 });
+      if (!tags.ok) logger.warn('Ollama status check failed', { error: tags.error });
+      return {
+        ok: tags.ok,
+        running: tags.ok,
+        version: tags.version || '',
+        models: tags.models || [],
+        host
+      };
+    } catch (error) {
+      logger.warn('Ollama status check failed unexpectedly', error);
+      return { ok: false, running: false, version: '', models: [] };
     }
-    const tags = await fetchModelTags(host, { timeoutMs: 4000 });
-    return {
-      ok: tags.ok,
-      running: tags.ok,
-      error: tags.ok ? '' : tags.error,
-      version: tags.version || '',
-      models: tags.models || [],
-      host
-    };
   });
 
   ipcMain.handle('ai:chat', async (event, request) => {

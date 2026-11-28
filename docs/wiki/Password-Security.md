@@ -1,6 +1,6 @@
 # Password Security
 
-The **Credential Safety Hub** provides local password tools and optional online breach checks.
+The **Password Tools** page includes local password utilities and optional online breach checks.
 
 ## Password generator
 
