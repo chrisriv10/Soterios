@@ -1457,7 +1457,7 @@
   "audit.check.lsaProtection.off.msg": "LSA-bescherming is uitgeschakeld.",
   "audit.check.lsaProtection.unknown.msg": "De status van LSA-bescherming kan niet worden bepaald.",
   "audit.check.lsaProtection.on.detail": "LSA-beveiliging beperkt dat niet-beveiligde processen code in LSASS laden of het geheugen lezen.",
-  "audit.check.lsaProtection.off.detail": "LSA-beveiliging is uitgeschakeld. Windows beperkt de toegang tot LSASS niet.",
+  "audit.check.lsaProtection.off.detail": "Extra LSA-bescherming is uitgeschakeld.",
   "audit.check.lsaProtection.rec": "LSA-bescherming inschakelen: Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RunAsPPL -Value 1",
   "audit.check.networkProtection.name": "Netwerkbescherming",
   "audit.check.networkProtection.on.msg": "Netwerkbescherming is actief.",

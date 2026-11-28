@@ -1457,7 +1457,7 @@
   "audit.check.lsaProtection.off.msg": "LSA 保護がオフになっています。",
   "audit.check.lsaProtection.unknown.msg": "LSA 保護の状態を確認できませんでした。",
   "audit.check.lsaProtection.on.detail": "LSA 保護は、保護されていないプロセスによる LSASS へのコード読み込みやメモリ読み取りを制限します。",
-  "audit.check.lsaProtection.off.detail": "LSA 保護は無効です。Windows は LSASS へのアクセスを制限していません。",
+  "audit.check.lsaProtection.off.detail": "追加の LSA 保護は無効です。",
   "audit.check.lsaProtection.rec": "LSA 保護を有効にする: Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RunAsPPL -Value 1",
   "audit.check.networkProtection.name": "ネットワーク保護",
   "audit.check.networkProtection.on.msg": "ネットワーク保護はオンです。",

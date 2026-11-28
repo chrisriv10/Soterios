@@ -1457,7 +1457,7 @@
   "audit.check.lsaProtection.off.msg": "एलएसए सुरक्षा बंद है.",
   "audit.check.lsaProtection.unknown.msg": "LSA प्रोटेक्शन स्थिति निर्धारित नहीं की जा सकी।",
   "audit.check.lsaProtection.on.detail": "LSA सुरक्षा असुरक्षित प्रक्रियाओं को LSASS में कोड लोड करने या उसकी मेमोरी पढ़ने से रोकती है।",
-  "audit.check.lsaProtection.off.detail": "LSA सुरक्षा बंद है। Windows, LSASS तक पहुँच को सीमित नहीं कर रहा है।",
+  "audit.check.lsaProtection.off.detail": "अतिरिक्त LSA सुरक्षा बंद है।",
   "audit.check.lsaProtection.rec": "LSA प्रोटेक्शन सक्षम करें: Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RunAsPPL -Value 1",
   "audit.check.networkProtection.name": "नेटवर्क प्रोटेक्शन",
   "audit.check.networkProtection.on.msg": "नेटवर्क प्रोटेक्शन चालू है।",

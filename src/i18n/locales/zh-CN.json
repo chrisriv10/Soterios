@@ -1457,7 +1457,7 @@
   "audit.check.lsaProtection.off.msg": "LSA 保护已关闭。",
   "audit.check.lsaProtection.unknown.msg": "无法确定 LSA 保护状态。",
   "audit.check.lsaProtection.on.detail": "LSA 保护会限制未受保护的进程向 LSASS 加载代码或读取其内存。",
-  "audit.check.lsaProtection.off.detail": "LSA 保护已关闭。Windows 未限制对 LSASS 的访问。",
+  "audit.check.lsaProtection.off.detail": "附加 LSA 保护已禁用。",
   "audit.check.lsaProtection.rec": "启用 LSA 保护：Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RunAsPPL -Value 1",
   "audit.check.networkProtection.name": "网络保护",
   "audit.check.networkProtection.on.msg": "网络保护已开启。",

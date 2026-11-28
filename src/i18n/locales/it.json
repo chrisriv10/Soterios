@@ -1457,7 +1457,7 @@
   "audit.check.lsaProtection.off.msg": "La protezione LSA è disattivata.",
   "audit.check.lsaProtection.unknown.msg": "Impossibile determinare lo stato della protezione LSA.",
   "audit.check.lsaProtection.on.detail": "La protezione LSA limita il caricamento di codice in LSASS e la lettura della sua memoria da parte di processi non protetti.",
-  "audit.check.lsaProtection.off.detail": "La protezione LSA è disattivata. Windows non limita l’accesso a LSASS.",
+  "audit.check.lsaProtection.off.detail": "La protezione LSA aggiuntiva è disattivata.",
   "audit.check.lsaProtection.rec": "Abilita la protezione LSA: Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RunAsPPL -Value 1",
   "audit.check.networkProtection.name": "Protezione di rete",
   "audit.check.networkProtection.on.msg": "La protezione di rete è attiva.",

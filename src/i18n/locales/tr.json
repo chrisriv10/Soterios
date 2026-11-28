@@ -1457,7 +1457,7 @@
   "audit.check.lsaProtection.off.msg": "LSA koruması kapalı.",
   "audit.check.lsaProtection.unknown.msg": "LSA koruması durumu belirlenemedi.",
   "audit.check.lsaProtection.on.detail": "LSA koruması, korumasız işlemlerin LSASS’e kod yüklemesini veya belleğini okumasını sınırlar.",
-  "audit.check.lsaProtection.off.detail": "LSA koruması kapalı. Windows, LSASS erişimini kısıtlamıyor.",
+  "audit.check.lsaProtection.off.detail": "Ek LSA koruması devre dışı.",
   "audit.check.lsaProtection.rec": "LSA korumasını etkinleştir: Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RunAsPPL -Value 1",
   "audit.check.networkProtection.name": "Ağ koruması",
   "audit.check.networkProtection.on.msg": "Ağ koruması açık.",

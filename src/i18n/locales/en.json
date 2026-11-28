@@ -1479,7 +1479,7 @@
   "audit.check.lsaProtection.off.msg": "LSA protection is off.",
   "audit.check.lsaProtection.unknown.msg": "LSA protection status could not be determined.",
   "audit.check.lsaProtection.on.detail": "LSA protection limits unprotected processes from loading code into LSASS or reading its memory.",
-  "audit.check.lsaProtection.off.detail": "LSA protection is off. Windows is not restricting access to LSASS.",
+  "audit.check.lsaProtection.off.detail": "Additional LSA protection is disabled.",
   "audit.check.lsaProtection.rec": "Enable LSA protection: Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RunAsPPL -Value 1",
   "audit.check.networkProtection.name": "Defender Network Protection",
   "audit.check.networkProtection.on.msg": "Network protection is on.",

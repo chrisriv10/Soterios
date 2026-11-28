@@ -1457,7 +1457,7 @@
   "audit.check.lsaProtection.off.msg": "LSA 보호가 꺼져 있습니다.",
   "audit.check.lsaProtection.unknown.msg": "LSA 보호 상태를 확인할 수 없습니다.",
   "audit.check.lsaProtection.on.detail": "LSA 보호는 보호되지 않은 프로세스가 LSASS에 코드를 로드하거나 메모리를 읽지 못하도록 제한합니다.",
-  "audit.check.lsaProtection.off.detail": "LSA 보호가 꺼져 있습니다. Windows가 LSASS에 대한 액세스를 제한하지 않습니다.",
+  "audit.check.lsaProtection.off.detail": "추가 LSA 보호가 꺼져 있습니다.",
   "audit.check.lsaProtection.rec": "LSA 보호 활성화: Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RunAsPPL -Value 1",
   "audit.check.networkProtection.name": "네트워크 보호",
   "audit.check.networkProtection.on.msg": "네트워크 보호가 켜져 있습니다.",

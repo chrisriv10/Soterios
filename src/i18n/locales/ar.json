@@ -1457,7 +1457,7 @@
   "audit.check.lsaProtection.off.msg": "تم إيقاف حماية LSA.",
   "audit.check.lsaProtection.unknown.msg": "LSA protection status could not be determined.",
   "audit.check.lsaProtection.on.detail": "تحد حماية LSA من تحميل العمليات غير المحمية للتعليمات البرمجية في LSASS أو قراءة ذاكرته.",
-  "audit.check.lsaProtection.off.detail": "حماية LSA متوقفة. لا يقيّد Windows الوصول إلى LSASS.",
+  "audit.check.lsaProtection.off.detail": "حماية LSA الإضافية متوقفة.",
   "audit.check.lsaProtection.rec": "Enable LSA protection: Set-ItemProperty -Path \"HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa\" -Name RunAsPPL -Value 1",
   "audit.check.networkProtection.name": "Network Protection",
   "audit.check.networkProtection.on.msg": "Network protection is on.",
