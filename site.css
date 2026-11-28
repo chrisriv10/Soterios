@@ -10,8 +10,9 @@
   --paper-line: rgba(26, 43, 56, .15);
   --paper-ink: #16212a;
   --paper-muted: #586570;
-  --blue: #9bc8ee;
-  --blue-strong: #3886c9;
+  --blue: #3289ff;
+  --blue-strong: #005fcb;
+  --brand-blue: #006dfc;
   --header-glass: rgba(10, 17, 23, .76);
   --header-line: rgba(215, 232, 244, .16);
   --shadow-soft: 0 28px 80px rgba(0, 0, 0, .24);
@@ -31,8 +32,9 @@
   --paper-line: rgba(26, 43, 56, .16);
   --paper-ink: #17232c;
   --paper-muted: #52616c;
-  --blue: #a6d1f2;
-  --blue-strong: #216da9;
+  --blue: #3289ff;
+  --blue-strong: #005fcb;
+  --brand-blue: #006dfc;
   --header-glass: rgba(237, 242, 244, .84);
   --header-line: rgba(33, 55, 70, .16);
   --shadow-soft: 0 28px 80px rgba(15, 33, 47, .16);
@@ -252,7 +254,7 @@ summary:focus-visible {
   letter-spacing: -.075em;
   line-height: .95;
 }
-.hero h1 span { color: #b9d7ee; }
+.hero h1 span { color: var(--brand-blue); }
 .hero-lede {
   max-width: 680px;
   margin: 2rem 0 0;
@@ -346,7 +348,7 @@ summary:focus-visible {
   display: block;
   width: min(86%, 31rem);
   height: auto;
-  margin-top: -6rem;
+  margin-top: -7.25rem;
   filter: drop-shadow(0 2px 14px rgba(177, 216, 245, .1));
 }
 
