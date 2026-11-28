@@ -1007,11 +1007,12 @@ async function loadWarnings() {
         ];
         warningList.innerHTML = translatedWarnings.length ? translatedWarnings.map((w) => {
           const action = warningActions[w.title];
+          const severityLabel = w.level === 'danger' ? t('common.critical') : t('common.warning');
           const actionButton = action ? `<button class="btn btn-sm btn-primary" data-action-warning="${escapeHtml(w.title)}">${escapeHtml(t(action.label))}</button>` : '';
           return `
           <div class="history-item">
             <div>
-              <div class="history-title">${escapeHtml(w.title)} <span class="log-tag ${w.level === 'danger' ? 'match' : 'warn'}">${escapeHtml(w.level)}</span></div>
+              <div class="history-title">${escapeHtml(w.title)} <span class="log-tag ${w.level === 'danger' ? 'match' : 'warn'}">${escapeHtml(severityLabel)}</span></div>
               <div class="history-meta">${escapeHtml(w.detail)}</div>
             </div>
             <div style="display:flex; gap:6px;">

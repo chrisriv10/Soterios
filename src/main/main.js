@@ -72,6 +72,8 @@ let mainWindow;
 let splashWindow;
 let splashTimeoutId;
 let splashCloseSafetyId;
+let rendererStartupReady = false;
+let splashReadyShown = false;
 let splashProgressBuffer = [];
 let splashProgressReady = false;
 let dbRef; // set once the database is created in app.whenReady() below, so
@@ -737,23 +739,20 @@ app.whenReady().then(async () => {
     }
   });
 
-  // Register app:ready handler early so renderer can dismiss splash
-  // The main window is shown right away, but the splash stays up until the
-  // splash renderer confirms it actually displayed the Ready label
-  // (splash:ready-shown), so a fast startup never cuts the Ready state off.
-  // A safety timer guarantees the splash still closes if that signal is
-  // delayed or never arrives (e.g. a renderer error).
+  // Keep the main window hidden until the renderer has finished startup and
+  // the splash has displayed its completed progress state. The safety timer
+  // still recovers if the splash renderer fails to acknowledge that state.
   ipcMain.handle('app:ready', () => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.show();
-    }
+    rendererStartupReady = true;
     if (!splashCloseSafetyId) {
       splashCloseSafetyId = setTimeout(dismissSplash, 5000);
     }
+    if (splashReadyShown) dismissSplash();
   });
 
   ipcMain.handle('splash:ready-shown', () => {
-    dismissSplash();
+    splashReadyShown = true;
+    if (rendererStartupReady) dismissSplash();
   });
 
   const dbPath = path.join(app.getPath('userData'), 'soterios.db');

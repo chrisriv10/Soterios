@@ -374,7 +374,12 @@ container.querySelector('#generateReport').addEventListener('click', () => this.
         <div class="stat-tile"><div class="stat-label">${escapeHtml(t('reports.generated'))}</div><div class="stat-value small">${escapeHtml(report.generatedAt ? new Date(report.generatedAt).toLocaleString() : '')}</div></div>
       </div>
       <div class="report-section"><div class="panel-title">${escapeHtml(t('reports.recommendations'))}</div>
-        ${recommendations.length ? recommendations.map((i) => `<div class="log-row"><span class="log-tag ${i.level === 'danger' ? 'match' : i.level === 'warn' ? 'warn' : 'clean'}">${escapeHtml(i.level)}</span><span class="log-path"><strong>${escapeHtml(i.title)}</strong><br>${escapeHtml(i.detail || '')}</span></div>`).join('') : `<div class="empty-state compact-empty">${escapeHtml(t('reports.noRecommendations'))}</div>`}
+        ${recommendations.length ? recommendations.map((i) => {
+          const severityLabel = i.level === 'danger' || i.level === 'critical' ? t('common.critical')
+            : i.level === 'warn' || i.level === 'warning' ? t('common.warning')
+              : i.level === 'info' ? t('common.info') : i.level;
+          return `<div class="log-row"><span class="log-tag ${i.level === 'danger' || i.level === 'critical' ? 'match' : i.level === 'warn' || i.level === 'warning' ? 'warn' : 'clean'}">${escapeHtml(severityLabel)}</span><span class="log-path"><strong>${escapeHtml(i.title)}</strong><br>${escapeHtml(i.detail || '')}</span></div>`;
+        }).join('') : `<div class="empty-state compact-empty">${escapeHtml(t('reports.noRecommendations'))}</div>`}
       </div>
       <div class="report-section"><div class="panel-title">${escapeHtml(t('reports.systemSnapshot'))}</div>${renderSystemSnapshot(report.system)}</div>`;
   },

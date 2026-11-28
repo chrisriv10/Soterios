@@ -49,6 +49,16 @@ function connection(overrides = {}) {
 }
 
 describe('firewall perimeter activity model', () => {
+  it('uses shared network risk labels and help text', () => {
+    const page = makePage();
+    assert.equal(page._riskLabel('SAFE'), 'network.flagSafe');
+    assert.equal(page._riskLabel('UNKNOWN'), 'common.unverified');
+    assert.equal(page._riskLabel('MALICIOUS'), 'network.flagMalicious');
+    assert.equal(page._riskTooltip('SAFE'), 'network.classificationTooltipSafe');
+    assert.equal(page._riskTooltip('UNKNOWN'), 'network.classificationTooltipUnverified');
+    assert.equal(page._riskTooltip('MALICIOUS'), 'network.classificationTooltipMalicious');
+  });
+
   it('aggregates sockets by process and remote endpoint with worst-risk precedence', () => {
     const page = makePage();
     const groups = page._aggregatePerimeterEndpoints([

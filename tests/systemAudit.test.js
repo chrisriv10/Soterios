@@ -53,8 +53,8 @@ describe('SystemAudit', () => {
         };
       }
 
-      if (command.includes('LanmanServer')) {
-        return { stdout: '0', stderr: '' };
+      if (command.includes('Get-SmbServerConfiguration')) {
+        return { stdout: 'disabled', stderr: '' };
       }
 
       if (command.includes('Winlogon')) {
@@ -550,13 +550,16 @@ describe('SystemAudit', () => {
     assert.equal(results[0].status, 'pass');
     assert.equal(results[0].name, 'SMBv1 server setting');
     assert.equal(results[0].section, 'system');
+    assert.equal(results[0].message, 'SMBv1 is disabled.');
     assert.equal(results[0].manageAction, 'open-windows-utility');
     assert.equal(results[0].manageContext, 'windows-features');
+    assert.match(mockExecResults[0].command, /Get-SmbServerConfiguration[\s\S]*Get-WindowsOptionalFeature[\s\S]*Get-ItemProperty/);
+    assert.doesNotMatch(mockExecResults[0].command, /Set-SmbServerConfiguration|Disable-WindowsOptionalFeature|Set-ItemProperty/);
   });
 
   it('checkSmb1 returns fail when SMBv1 is enabled', async () => {
     currentExecHandler = async () => {
-      return { stdout: '1', stderr: '' };
+      return { stdout: 'enabled', stderr: '' };
     };
     const audit = new SystemAudit();
     const results = await audit.checkSmb1();
@@ -566,11 +569,29 @@ describe('SystemAudit', () => {
 
   it('checkSmb1 warns when status cannot be confirmed', async () => {
     currentExecHandler = async () => {
-      return { stdout: '', stderr: '' };
+      return { stdout: 'unknown', stderr: '' };
     };
     const audit = new SystemAudit();
     const results = await audit.checkSmb1();
     assert.equal(results[0].status, 'warn');
+    assert.equal(results[0].message, 'SMBv1 status could not be determined.');
+  });
+
+  it('checkSmb1 reports SMBv1 as not installed', async () => {
+    currentExecHandler = async () => ({ stdout: 'not-installed', stderr: '' });
+    const audit = new SystemAudit();
+    const results = await audit.checkSmb1();
+    assert.equal(results[0].status, 'pass');
+    assert.equal(results[0].message, 'SMBv1 is not installed.');
+    assert.equal(results[0].detail, 'The Windows SMB1Protocol optional feature is not installed.');
+  });
+
+  it('checkSmb1 uses unknown when the detection query fails', async () => {
+    currentExecHandler = async () => { throw new Error('PowerShell unavailable'); };
+    const audit = new SystemAudit();
+    const results = await audit.checkSmb1();
+    assert.equal(results[0].status, 'warn');
+    assert.equal(results[0].message, 'SMBv1 status could not be determined.');
   });
 
   it('checkAutoLogon returns pass when disabled', async () => {
@@ -658,6 +679,7 @@ describe('SystemAudit', () => {
     const audit = new SystemAudit();
     const results = await audit.checkLsaProtection();
     assert.equal(results[0].status, 'fail');
+    assert.equal(results[0].detail, 'Additional LSA protection is disabled.');
     assert.ok(results[0].message.includes('off'));
   });
 

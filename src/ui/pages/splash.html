@@ -290,6 +290,55 @@
         var pending = null;
         var timer = null;
         var visibleUntil = 0;
+        var readyAcknowledged = false;
+
+        function progressIsComplete() {
+          if (!fill || !fill.parentElement || !fill.getBoundingClientRect) return false;
+          var fillWidth = fill.getBoundingClientRect().width;
+          var barWidth = fill.parentElement.getBoundingClientRect().width;
+          return barWidth > 0 && fillWidth >= barWidth - 1;
+        }
+
+        function acknowledgeReadyAfterProgress() {
+          if (readyAcknowledged || !window.api || !window.api.readyShown) return;
+          var transitionComplete = progressIsComplete();
+          var beatComplete = false;
+          var transitionTimer = null;
+          var beatTimer = null;
+
+          function cleanup() {
+            if (transitionTimer) clearTimeout(transitionTimer);
+            if (beatTimer) clearTimeout(beatTimer);
+            if (fill && fill.removeEventListener) fill.removeEventListener('transitionend', onTransitionEnd);
+          }
+
+          function finishIfReady() {
+            if (readyAcknowledged || !transitionComplete || !beatComplete) return;
+            readyAcknowledged = true;
+            cleanup();
+            try { window.api.readyShown(); } catch (_) { }
+          }
+
+          function onTransitionEnd(event) {
+            if (event && event.propertyName && event.propertyName !== 'width') return;
+            transitionComplete = true;
+            finishIfReady();
+          }
+
+          if (!transitionComplete && fill && fill.addEventListener) {
+            fill.addEventListener('transitionend', onTransitionEnd);
+            // Keep a fallback for hidden windows, reduced-motion settings, or
+            // browsers that do not dispatch transitionend during startup.
+            transitionTimer = setTimeout(onTransitionEnd, 500);
+          } else {
+            transitionComplete = true;
+          }
+
+          beatTimer = setTimeout(function () {
+            beatComplete = true;
+            finishIfReady();
+          }, readyBeatMs);
+        }
 
         function showNext() {
           timer = null;
@@ -302,9 +351,7 @@
           }
           visibleUntil = Date.now() + minLabelMs;
           if (item.isReady && window.api && window.api.readyShown) {
-            setTimeout(function () {
-              try { window.api.readyShown(); } catch (_) { }
-            }, readyBeatMs);
+            acknowledgeReadyAfterProgress();
           }
           timer = setTimeout(showNext, minLabelMs);
         }

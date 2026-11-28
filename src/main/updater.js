@@ -13,6 +13,7 @@ try {
 let initialized = false;
 let activeCheck = null;
 const UPDATE_CHECK_TIMEOUT_MS = 30_000;
+const RELEASES_URL = 'https://github.com/chrisriv10/Soterios/releases/latest';
 
 const state = {
   status: 'idle',
@@ -38,9 +39,59 @@ function onStatus(channel, handler) {
 function withTimeout(promise, timeoutMs) {
   let timer;
   const timeout = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error('Update check timed out. Check your network connection and try again.')), timeoutMs);
+    timer = setTimeout(() => {
+      const error = new Error('Update check timed out');
+      error.code = 'ERR_SOTERIOS_UPDATE_CHECK_TIMEOUT';
+      reject(error);
+    }, timeoutMs);
   });
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+function getErrorDetails(err, phase = 'check') {
+  const error = err && typeof err === 'object' ? err : { message: String(err || '') };
+  const code = String(error.code || error.cause?.code || '').toUpperCase();
+  const statusValue = error.statusCode || error.status || error.response?.statusCode || error.response?.status;
+  const httpStatus = Number.isInteger(Number(statusValue)) ? Number(statusValue) : null;
+  const rawMessage = String(error.message || err || 'Update failed').split(/[\r\n]/, 1)[0];
+  const message = rawMessage
+    .replace(/\bBearer\s+[^\s,;]+/gi, 'Bearer [redacted]')
+    .replace(/(authorization|proxy-authorization|cookie|set-cookie)\s*[:=]\s*[^,;]+/gi, '$1: [redacted]')
+    .replace(/https?:\/\/[^\s"'<>]+/gi, '[URL]')
+    .replace(/\b[A-Z]:\\[^\s"'<>]+/gi, '[path]')
+    .replace(/\\\\[^\\\s]+\\[^\s"'<>]+/g, '[path]')
+    .replace(/\b(token|api[_ -]?key|password)\s*[:=]\s*[^\s,;]+/gi, '$1=[redacted]')
+    .slice(0, 240);
+
+  let category = 'unexpected';
+  if (/ERR_SOTERIOS_UPDATE_CHECK_TIMEOUT|ETIMEDOUT|ESOCKETTIMEDOUT/.test(code) || /timed?\s*out|timeout/i.test(rawMessage)) {
+    category = 'timeout';
+  } else if (/ERR_UPDATER_(CHANNEL_FILE_NOT_FOUND|INVALID_UPDATE_INFO|NO_FILES_PROVIDED|NO_CHECKSUM|ASSET_NOT_FOUND|NO_PUBLISHED_VERSIONS|LATEST_VERSION_NOT_FOUND)/.test(code)
+    || (httpStatus === 404 && /latest\.ya?ml|channel|update info|metadata/i.test(rawMessage))) {
+    category = 'metadata';
+  } else if (phase === 'download') {
+    category = 'download';
+  } else if (/^(?:ECONN|ENOTFOUND|EAI_AGAIN|ERR_NETWORK|ERR_INTERNET_DISCONNECTED|ERR_PROXY)/.test(code)
+    || [408, 429].includes(httpStatus) || httpStatus >= 500
+    || /network|connection (?:refused|reset|failed)|offline|unreachable/i.test(rawMessage)) {
+    category = 'network';
+  }
+
+  return { category, code: /^[A-Z0-9_-]{1,80}$/.test(code) ? code : '', httpStatus, message };
+}
+
+function setUpdaterError(err, phase) {
+  const details = getErrorDetails(err, phase);
+  logger.warn('Auto-updater failed', details);
+  const key = `settings.updates.error${details.category[0].toUpperCase()}${details.category.slice(1)}`;
+  setState({
+    status: 'error',
+    message: '',
+    messageKey: key,
+    error: details.category,
+    progress: null,
+    version: null
+  });
 }
 
 function initAutoUpdater({ onNotify } = {}) {
@@ -55,10 +106,10 @@ function initAutoUpdater({ onNotify } = {}) {
   autoUpdater.autoInstallOnAppQuit = true;
 
   onStatus('checking-for-update', () => {
-    setState({ status: 'checking', message: 'Checking for updates...', messageKey: 'settings.updates.checking', error: null });
+    setState({ status: 'checking', message: 'Checking for updates...', messageKey: 'settings.updates.checking', error: null, progress: null, version: null });
   });
   onStatus('update-not-available', () => {
-    setState({ status: 'idle', message: 'You are on the latest version.', messageKey: 'settings.updates.upToDate', error: null });
+    setState({ status: 'idle', message: 'You are on the latest version.', messageKey: 'settings.updates.upToDate', error: null, progress: null, version: null });
   });
   onStatus('update-available', (info) => {
     setState({
@@ -66,6 +117,7 @@ function initAutoUpdater({ onNotify } = {}) {
       message: `Update ${info.version} is downloading...`,
       messageKey: 'settings.updates.downloading',
       version: info.version,
+      progress: null,
       error: null
     });
     if (onNotify) onNotify('Update available', `Downloading Soterios ${info.version}...`, 'info');
@@ -85,16 +137,14 @@ function initAutoUpdater({ onNotify } = {}) {
       message: `Update ${info.version} is ready to install.`,
       messageKey: 'settings.updates.ready',
       version: info.version,
+      progress: null,
       error: null
     });
     if (onNotify) onNotify('Update ready', 'Restart Soterios to install the update.', 'success');
   });
   onStatus('error', (err) => {
-    const message = err.message || String(err);
-    logger.warn('Auto-updater error', { error: message });
-    // Clear the previous translated status key; otherwise the settings page
-    // continues to render "Checking for updates..." after this failure.
-    setState({ status: 'error', message, messageKey: null, error: message, progress: null });
+    const phase = state.status === 'available' || state.status === 'downloading' ? 'download' : 'check';
+    setUpdaterError(err, phase);
   });
 
   return state;
@@ -106,7 +156,7 @@ async function checkForUpdates() {
   }
   if (activeCheck) return activeCheck;
 
-  setState({ status: 'checking', message: 'Checking for updates...', messageKey: 'settings.updates.checking', error: null });
+  setState({ status: 'checking', message: 'Checking for updates...', messageKey: 'settings.updates.checking', error: null, progress: null, version: null });
   const check = (async () => {
     try {
       // electron-updater can leave its promise pending when the provider or
@@ -114,9 +164,7 @@ async function checkForUpdates() {
       // the checking state forever in that case.
       await withTimeout(autoUpdater.checkForUpdates(), UPDATE_CHECK_TIMEOUT_MS);
     } catch (err) {
-      const message = err.message || String(err);
-      logger.warn('Auto-updater check failed', { error: message });
-      setState({ status: 'error', message, messageKey: null, error: message, progress: null });
+      if (state.status !== 'error') setUpdaterError(err, 'check');
     }
     return { ...state };
   })();
@@ -150,5 +198,6 @@ module.exports = {
   checkForUpdates,
   quitAndInstall,
   getUpdateStatus,
-  subscribe
+  subscribe,
+  RELEASES_URL
 };

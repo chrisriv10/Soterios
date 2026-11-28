@@ -191,9 +191,9 @@ window.Pages['firewall'] = {
             </select>
           </label>
           <div style="display:flex; gap:12px; font-size:0.8rem;">
-            <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="filterSafe" checked/> <span style="color:var(--ok);">${escapeHtml(t('firewall.filterAllowed'))}</span></label>
-            <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="filterUnknown" checked/> <span style="color:var(--warn);">${escapeHtml(t('firewall.filterUnverified'))}</span></label>
-            <label style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="filterMalicious" checked/> <span style="color:var(--danger);">${escapeHtml(t('firewall.filterBlocked'))}</span></label>
+            <label title="${escapeHtml(this._riskTooltip('SAFE'))}" style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="filterSafe" checked/> <span style="color:var(--ok);">${escapeHtml(t('firewall.filterAllowed'))}</span></label>
+            <label title="${escapeHtml(this._riskTooltip('UNKNOWN'))}" style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="filterUnknown" checked/> <span style="color:var(--warn);">${escapeHtml(t('firewall.filterUnverified'))}</span></label>
+            <label title="${escapeHtml(this._riskTooltip('MALICIOUS'))}" style="display:flex; align-items:center; gap:5px; cursor:pointer;"><input type="checkbox" id="filterMalicious" checked/> <span style="color:var(--danger);">${escapeHtml(t('firewall.filterBlocked'))}</span></label>
           </div>
         </div>
 
@@ -201,9 +201,9 @@ window.Pages['firewall'] = {
           <div style="flex:2; min-width:320px;" id="perimeterVisualContainer">
             <svg id="perimeterSvg" class="perimeter-radar" viewBox="0 0 600 420" style="width:100%; height:auto; display:block;"></svg>
             <div style="display:flex; justify-content:center; gap:20px; margin-top:10px; flex-wrap:wrap; font-size:0.78rem; color:var(--text-dim);">
-              <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--ok);margin-right:5px;"></span>${escapeHtml(t('firewall.legendAllowed'))}</span>
-              <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--warn);margin-right:5px;"></span>${escapeHtml(t('firewall.legendUnverified'))}</span>
-              <span><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--danger);margin-right:5px;"></span>${escapeHtml(t('firewall.legendBlocked'))}</span>
+              <span title="${escapeHtml(this._riskTooltip('SAFE'))}"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--ok);margin-right:5px;"></span>${escapeHtml(t('firewall.legendAllowed'))}</span>
+              <span title="${escapeHtml(this._riskTooltip('UNKNOWN'))}"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--warn);margin-right:5px;"></span>${escapeHtml(t('firewall.legendUnverified'))}</span>
+              <span title="${escapeHtml(this._riskTooltip('MALICIOUS'))}"><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--danger);margin-right:5px;"></span>${escapeHtml(t('firewall.legendBlocked'))}</span>
             </div>
           </div>
           <div style="flex:1; min-width:270px; max-width:340px; display:flex; flex-direction:column; gap:8px;" id="connectionDetailPanel">
@@ -537,7 +537,14 @@ window.Pages['firewall'] = {
   },
 
   _riskLabel(risk) {
-    return risk === 'SAFE' ? window.I18n?.t('network.flagSafe') ?? 'Lower concern' : risk === 'MALICIOUS' ? window.I18n?.t('network.flagMalicious') ?? 'Blocklist match' : window.I18n?.t('common.unverified') ?? 'Unverified';
+    return risk === 'SAFE' ? window.I18n?.t('network.flagSafe') ?? 'Low concern' : risk === 'MALICIOUS' ? window.I18n?.t('network.flagMalicious') ?? 'Flagged' : window.I18n?.t('common.unverified') ?? 'Unverified';
+  },
+
+  _riskTooltip(risk) {
+    const key = risk === 'SAFE' ? 'network.classificationTooltipSafe'
+      : risk === 'MALICIOUS' ? 'network.classificationTooltipMalicious'
+        : 'network.classificationTooltipUnverified';
+    return window.I18n?.t(key) ?? '';
   },
 
   STATE_CODE_MAP: {
@@ -824,9 +831,9 @@ window.Pages['firewall'] = {
       <circle class="perim-risk-outline perim-risk-outline-safe" cx="${cx}" cy="${cy}" r="114"/>
       <circle class="perim-risk-outline perim-risk-outline-unknown" cx="${cx}" cy="${cy}" r="149"/>
       <circle class="perim-risk-outline perim-risk-outline-malicious ${blocklistMatchCount ? 'has-blocked' : ''}" cx="${cx}" cy="${cy}" r="184"/>
-      <g class="perim-ring-label perim-ring-label-safe" data-ring="safe" tabindex="0" aria-label="${escapeHtml(t('firewall.perimeterBandSafe'))}"><rect x="18" y="18" width="128" height="16" rx="8"/><text x="28" y="29" text-anchor="start">${escapeHtml(t('firewall.perimeterBandSafe'))}</text></g>
-      <g class="perim-ring-label perim-ring-label-unknown" data-ring="unknown" tabindex="0" aria-label="${escapeHtml(t('firewall.perimeterBandUnknown'))}"><rect x="18" y="40" width="148" height="16" rx="8"/><text x="28" y="51" text-anchor="start">${escapeHtml(t('firewall.perimeterBandUnknown'))}</text></g>
-      <g class="perim-ring-label perim-ring-label-malicious" data-ring="malicious" tabindex="0" aria-label="${escapeHtml(t('firewall.perimeterBandMalicious'))}"><rect x="18" y="62" width="148" height="16" rx="8"/><text x="28" y="73" text-anchor="start">${escapeHtml(t('firewall.perimeterBandMalicious'))}</text></g>`;
+      <g class="perim-ring-label perim-ring-label-safe" data-ring="safe" tabindex="0" aria-label="${escapeHtml(`${t('firewall.perimeterBandSafe')}. ${this._riskTooltip('SAFE')}`)}"><title>${escapeHtml(this._riskTooltip('SAFE'))}</title><rect x="18" y="18" width="128" height="16" rx="8"/><text x="28" y="29" text-anchor="start">${escapeHtml(t('firewall.perimeterBandSafe'))}</text></g>
+      <g class="perim-ring-label perim-ring-label-unknown" data-ring="unknown" tabindex="0" aria-label="${escapeHtml(`${t('firewall.perimeterBandUnknown')}. ${this._riskTooltip('UNKNOWN')}`)}"><title>${escapeHtml(this._riskTooltip('UNKNOWN'))}</title><rect x="18" y="40" width="148" height="16" rx="8"/><text x="28" y="51" text-anchor="start">${escapeHtml(t('firewall.perimeterBandUnknown'))}</text></g>
+      <g class="perim-ring-label perim-ring-label-malicious" data-ring="malicious" tabindex="0" aria-label="${escapeHtml(`${t('firewall.perimeterBandMalicious')}. ${this._riskTooltip('MALICIOUS')}`)}"><title>${escapeHtml(this._riskTooltip('MALICIOUS'))}</title><rect x="18" y="62" width="148" height="16" rx="8"/><text x="28" y="73" text-anchor="start">${escapeHtml(t('firewall.perimeterBandMalicious'))}</text></g>`;
 
     // Let users identify a ring without making the decorative boundaries
     // interfere with node hit targets. Keyboard focus mirrors pointer hover.
@@ -861,12 +868,12 @@ window.Pages['firewall'] = {
   _createPerimeterNodeEl(item, cx, cy, entering, container, svg) {
     const t = (key, vars) => window.I18n?.t(key, vars) ?? key;
     const color = this._riskColor(item.risk);
-    const label = t('firewall.perimeterNodeAria', {
+    const label = `${t('firewall.perimeterNodeAria', {
       process: item.processName,
       address: item.remoteAddress,
       count: item.count,
       risk: this._riskLabel(item.risk)
-    });
+    })}. ${this._riskTooltip(item.risk)}`;
     const selected = this._selectedKey === item.key ? 'selected' : '';
 
     const g = document.createElementNS('http://www.w3.org/2000/svg', 'g');
@@ -955,12 +962,12 @@ window.Pages['firewall'] = {
     if (countEl) countEl.textContent = item.count;
 
     const titleEl = g.querySelector('title');
-    const label = this.t('firewall.perimeterNodeAria', {
+    const label = `${this.t('firewall.perimeterNodeAria', {
       process: item.processName,
       address: item.remoteAddress,
       count: item.count,
       risk: this._riskLabel(item.risk)
-    });
+    })}. ${this._riskTooltip(item.risk)}`;
     if (titleEl && titleEl.textContent !== label) titleEl.textContent = label;
     g.setAttribute('aria-label', label);
   },
@@ -1026,7 +1033,7 @@ window.Pages['firewall'] = {
           <div class="card compact" style="display:flex; flex-direction:column; gap:8px;">
             <div style="font-size:0.78rem; color:var(--text-dim); display:flex; flex-direction:column; gap:6px;">
               <div>${escapeHtml(t('firewall.perimeterDesc1'))}</div>
-              <div style="margin-top:6px;">${t('firewall.perimeterDesc2', { unverified: `<span class="glossary-term" title="${escapeHtml(this._glossary('unverified'))}">${escapeHtml(t('common.unverified'))}</span>` })}</div>
+              <div style="margin-top:6px;">${t('firewall.perimeterDesc2', { unverified: `<span class="glossary-term" title="${escapeHtml(this._riskTooltip('UNKNOWN'))}">${escapeHtml(t('common.unverified'))}</span>` })}</div>
               <div><span class="glossary-term" title="${escapeHtml(this._glossary('inbound'))}">${escapeHtml(t('firewall.inbound'))}</span> / <span class="glossary-term" title="${escapeHtml(this._glossary('outbound'))}">${escapeHtml(t('firewall.outbound'))}</span> ${escapeHtml(t('firewall.perimeterDesc3'))}</div>
               <div><span class="glossary-term" title="${escapeHtml(this._glossary('established'))}">${escapeHtml(t('firewall.established'))}</span>, <span class="glossary-term" title="${escapeHtml(this._glossary('listen'))}">${escapeHtml(t('firewall.listen'))}</span>, <span class="glossary-term" title="${escapeHtml(this._glossary('time_wait'))}">${escapeHtml(t('firewall.time_wait'))}</span> ${escapeHtml(t('firewall.perimeterDesc4'))}</div>
             </div>
@@ -1084,7 +1091,7 @@ window.Pages['firewall'] = {
       <div class="card compact perim-detail-card">
         <div class="perim-detail-heading">
           <span style="font-weight:600;">${escapeHtml(processName)}</span>
-          <span class="glossary-term perim-risk-badge" title="${escapeHtml(risk === 'UNKNOWN' ? this._glossary('unverified') : '')}" style="--perim-risk:${color};">${escapeHtml(riskLabel.toUpperCase())}</span>
+          <span class="glossary-term perim-risk-badge" title="${escapeHtml(this._riskTooltip(risk))}" style="--perim-risk:${color};">${escapeHtml(riskLabel)}</span>
         </div>
         <div class="perim-endpoint-address">${escapeHtml(remoteAddress)}${hostname ? ` <span>${escapeHtml(hostname)}</span>` : ''}</div>
         <div class="perim-kpi-grid">
@@ -1172,7 +1179,7 @@ window.Pages['firewall'] = {
       const direction = this._getDirection(c, localPort, remotePort);
       const state = this._getConnState(c);
       return `<div class="log-row" data-conn-key="${escapeHtml(item.key)}" style="display:flex; align-items:center; gap:10px; cursor:pointer; content-visibility:auto; contain-intrinsic-size: 0 30px;">
-        <span class="log-tag" style="background:${color}22; color:${color};">${this._riskLabel(item.risk)}</span>
+        <span class="log-tag" title="${escapeHtml(this._riskTooltip(item.risk))}" style="background:${color}22; color:${color};">${escapeHtml(this._riskLabel(item.risk))}</span>
         <span class="log-tag info">${direction === 'inbound' ? 'IN' : 'OUT'}</span>
         <span class="log-path" style="flex:1;">${escapeHtml(processName)} — ${escapeHtml(remoteAddress)}:${escapeHtml(remotePort)}</span>
         <span style="font-size:0.72rem; color:var(--text-dim);">${escapeHtml(state)}</span>

@@ -48,6 +48,23 @@ function connection(ip, risk = 'SAFE', overrides = {}) {
 }
 
 describe('adaptive geo activity model', () => {
+  it('uses consistent network risk labels and concise classification tooltips', () => {
+    const page = makePage();
+    assert.equal(page._classificationLabel('SAFE'), 'network.flagSafe');
+    assert.equal(page._classificationLabel('UNKNOWN'), 'network.flagUnverified');
+    assert.equal(page._classificationLabel('MALICIOUS'), 'network.flagMalicious');
+    assert.equal(page._classificationTooltip('SAFE'), 'network.classificationTooltipSafe');
+    assert.equal(page._classificationTooltip('UNKNOWN'), 'network.classificationTooltipUnverified');
+    assert.equal(page._classificationTooltip('MALICIOUS'), 'network.classificationTooltipMalicious');
+    const en = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'src', 'i18n', 'locales', 'en.json'), 'utf8'));
+    assert.equal(en['network.flagSafe'], 'Low concern');
+    assert.equal(en['network.flagUnverified'], 'Unverified');
+    assert.equal(en['network.flagMalicious'], 'Flagged');
+    assert.equal(en['network.classificationTooltipSafe'], 'The connection matches criteria associated with lower risk.');
+    assert.equal(en['network.classificationTooltipUnverified'], 'The connection has not been classified.');
+    assert.equal(en['network.classificationTooltipMalicious'], 'The IP address matches a known blocklist.');
+  });
+
   it('uses the specified clustering tiers at their exact boundaries', () => {
     const page = makePage();
     assert.deepEqual(plain(page._heatmapTierForZoom(1)), { id: 'world', lonStep: 18, latStep: 12, labelLimit: 0, nextZoom: 1.75 });

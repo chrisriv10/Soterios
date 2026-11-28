@@ -246,18 +246,54 @@ class SystemAudit {
   }
 
   async checkSmb1() {
-    const r = await this.runPowerShell(`$p = Get-ItemProperty 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters' -ErrorAction SilentlyContinue; if ($p -and $p.PSObject.Properties.Name -contains 'SMB1') { [string]$p.SMB1 } else { $null }`);
-    if (r.ok) {
-      const v = r.stdout.trim();
-      if (v === '0') {
-        return [{ name: 'SMBv1 server setting', section: 'system', status: 'pass', message: 'SMBv1 server setting is disabled.', detail: 'The SMB1 server setting in the registry is disabled. This check does not inspect every SMB1 client or feature setting.', recommendation: '', manageAction: 'open-windows-utility', manageContext: 'windows-features' }];
-      }
-      if (v === '1') {
-        return [{ name: 'SMBv1 server setting', section: 'system', status: 'fail', message: 'SMBv1 server setting is enabled.', detail: 'SMBv1 has known vulnerabilities. Disable it if no application or device requires it.', recommendation: 'Disable SMBv1: Disable-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -NoRestart', manageAction: 'open-windows-utility', manageContext: 'windows-features' }];
-      }
-        return [{ name: 'SMBv1 server setting', section: 'system', status: 'warn', message: 'SMBv1 server setting could not be confirmed.', detail: 'No SMB1 server registry value was found. Check the SMB server and client settings in Windows.', recommendation: 'Check SMBv1 status: Get-SmbServerConfiguration | Select SMB1Protocol', manageAction: 'open-windows-utility', manageContext: 'windows-features' }];
+    const script = `$state = $null;
+try {
+  $config = Get-SmbServerConfiguration -ErrorAction Stop;
+  if ($config.PSObject.Properties.Name -contains 'EnableSMB1Protocol') {
+    $protocol = $config.EnableSMB1Protocol;
+    if ($protocol -is [bool]) { $state = if ($protocol) { 'enabled' } else { 'disabled' } }
+    elseif ($null -ne $protocol -and "$protocol" -match '^(?i:true|false)$') { $state = if ([bool]::Parse("$protocol")) { 'enabled' } else { 'disabled' } }
+  }
+} catch {}
+if (-not $state) {
+  try {
+    $feature = Get-WindowsOptionalFeature -Online -FeatureName SMB1Protocol -ErrorAction Stop;
+    switch ([string]$feature.State) {
+      'Enabled' { $state = 'enabled' }
+      'Disabled' { $state = 'disabled' }
+      { $_ -in 'DisabledWithPayloadRemoved', 'NotPresent', 'Removed' } { $state = 'not-installed' }
     }
-    return [{ name: 'SMBv1 server setting', section: 'system', status: 'warn', message: 'SMBv1 server setting could not be determined.', detail: 'The SMB1 server setting could not be read. Check SMB server and client settings in Windows.', recommendation: 'Check SMBv1 status: Get-SmbServerConfiguration | Select SMB1Protocol', manageAction: 'open-windows-utility', manageContext: 'windows-features' }];
+  } catch {}
+}
+if (-not $state) {
+  try {
+    $registryValue = Get-ItemProperty -Path 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\LanmanServer\\Parameters' -Name SMB1 -ErrorAction Stop;
+    if ($registryValue.SMB1 -eq 0) { $state = 'disabled' }
+    elseif ($registryValue.SMB1 -eq 1) { $state = 'enabled' }
+  } catch {}
+}
+if (-not $state) { $state = 'unknown' }
+Write-Output $state`;
+    const r = await this.runPowerShell(script);
+    const value = r.ok ? r.stdout.trim().toLowerCase() : 'unknown';
+    const base = {
+      name: 'SMBv1 server setting',
+      section: 'system',
+      manageAction: 'open-windows-utility',
+      manageContext: 'windows-features'
+    };
+
+    if (value === 'enabled') {
+      return [{ ...base, status: 'fail', message: 'SMBv1 is enabled.', detail: 'SMBv1 has known vulnerabilities. Disable it if no application or device requires it.', recommendation: 'Disable SMBv1: Set-SmbServerConfiguration -EnableSMB1Protocol $false' }];
+    }
+    if (value === 'disabled') {
+      return [{ ...base, status: 'pass', message: 'SMBv1 is disabled.', detail: 'The SMB server’s EnableSMB1Protocol setting is off.', recommendation: '' }];
+    }
+    if (value === 'not-installed') {
+      return [{ ...base, status: 'pass', message: 'SMBv1 is not installed.', detail: 'The Windows SMB1Protocol optional feature is not installed.', recommendation: '' }];
+    }
+
+    return [{ ...base, status: 'warn', message: 'SMBv1 status could not be determined.', detail: 'Could not read SMB server configuration, optional feature status, or the SMB1 registry value.', recommendation: 'Check SMBv1 status: Get-SmbServerConfiguration | Select-Object EnableSMB1Protocol' }];
   }
 
   async checkAutoLogon() {
@@ -306,7 +342,7 @@ class SystemAudit {
         return [{ name: 'LSA Protection', section: 'system', status: 'pass', message: 'LSA protection is configured on.', detail: 'When active, this setting restricts nonprotected processes from loading code into LSASS or reading its memory. It helps reduce credential-theft risk.', recommendation: '', manageAction: 'open-powershell', manageContext: 'lsa-protection' }];
       }
       if (v === '0') {
-        return [{ name: 'LSA Protection', section: 'system', status: 'fail', message: 'LSA protection is off.', detail: 'Windows is not configured to apply this additional restriction to LSASS. Other protections may still apply.', recommendation: 'Enable LSA protection: Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa" -Name RunAsPPL -Value 1', manageAction: 'open-powershell', manageContext: 'lsa-protection' }];
+        return [{ name: 'LSA Protection', section: 'system', status: 'fail', message: 'LSA protection is off.', detail: 'Additional LSA protection is disabled.', recommendation: 'Enable LSA protection: Set-ItemProperty -Path "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Lsa" -Name RunAsPPL -Value 1', manageAction: 'open-powershell', manageContext: 'lsa-protection' }];
       }
     }
     return [{ name: 'LSA Protection', section: 'system', status: 'info', message: 'LSA protection status could not be determined.', detail: r.error || 'The RunAsPPL registry value is not set on this system.', manageAction: 'open-powershell', manageContext: 'lsa-protection' }];

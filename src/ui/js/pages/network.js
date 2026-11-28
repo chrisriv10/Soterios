@@ -320,7 +320,9 @@ window.Pages['network'] = {
       marker.style.setProperty('--safe-stop', `${safeStop}%`);
       marker.style.setProperty('--unknown-stop', `${unknownStop}%`);
       marker.setAttribute('aria-label', t('network.heatmapMarkerAria', { location, count: cluster.count, risk: classLabel }));
-      marker.title = t('network.heatmapMarkerTitle', { location, count: cluster.count, ips: cluster.ips.length, risk: classLabel });
+      const classHelp = this._classificationTooltip(cluster.highestRisk);
+      marker.setAttribute('aria-description', classHelp);
+      marker.title = `${t('network.heatmapMarkerTitle', { location, count: cluster.count, ips: cluster.ips.length, risk: classLabel })}\n${classHelp}`;
       marker.querySelector('.heatmap-marker-count').textContent = String(cluster.count);
       const label = marker.querySelector('.heatmap-marker-label');
       label.textContent = location;
@@ -487,7 +489,7 @@ window.Pages['network'] = {
       <div class="heatmap-drawer-header"><div><small>${escapeHtml(t('network.clusterDetails'))}</small><strong>${escapeHtml(location)}</strong></div><button type="button" class="heatmap-infobox-close" aria-label="${escapeHtml(t('network.heatmapCloseDetails'))}">&times;</button></div>
       <div class="heatmap-drawer-body">
         <div class="heatmap-kpis"><span><b>${cluster.count}</b>${escapeHtml(t('network.heatmapConnections'))}</span><span><b>${cluster.ips.length}</b>${escapeHtml(t('network.heatmapUniqueIps'))}</span></div>
-        <div class="heatmap-risk-breakdown"><span class="heatmap-risk-safe">${escapeHtml(t('network.heatmapLegendSafe'))} <b>${cluster.risks.SAFE}</b></span><span class="heatmap-risk-unknown">${escapeHtml(t('network.heatmapLegendUnverified'))} <b>${cluster.risks.UNKNOWN}</b></span><span class="heatmap-risk-malicious">${escapeHtml(t('network.heatmapLegendMalicious'))} <b>${cluster.risks.MALICIOUS}</b></span></div>
+        <div class="heatmap-risk-breakdown"><span class="heatmap-risk-safe" title="${escapeHtml(this._classificationTooltip('SAFE'))}">${escapeHtml(t('network.heatmapLegendSafe'))} <b>${cluster.risks.SAFE}</b></span><span class="heatmap-risk-unknown" title="${escapeHtml(this._classificationTooltip('UNKNOWN'))}">${escapeHtml(t('network.heatmapLegendUnverified'))} <b>${cluster.risks.UNKNOWN}</b></span><span class="heatmap-risk-malicious" title="${escapeHtml(this._classificationTooltip('MALICIOUS'))}">${escapeHtml(t('network.heatmapLegendMalicious'))} <b>${cluster.risks.MALICIOUS}</b></span></div>
         <section><h4>${escapeHtml(t('network.heatmapTopProcesses'))}</h4><div class="heatmap-chip-list">${list(cluster.processes, t('network.heatmapNone'))}</div></section>
         <section><h4>${escapeHtml(t('network.heatmapTopServices'))}</h4><div class="heatmap-chip-list">${list(cluster.services, t('network.heatmapNone'))}</div></section>
         <section><h4>${escapeHtml(t('network.heatmapStatesPorts'))}</h4><div class="heatmap-chip-list">${list(cluster.states, t('network.heatmapNone'))}${list(cluster.ports, t('network.heatmapNone'))}</div></section>
@@ -511,6 +513,15 @@ window.Pages['network'] = {
       case 'UNKNOWN': return t('network.flagUnverified');
       case 'MALICIOUS': return t('network.flagMalicious');
       default: return classification;
+    }
+  },
+
+  _classificationTooltip(classification) {
+    const t = (key) => window.I18n?.t(key) ?? key;
+    switch (classification) {
+      case 'SAFE': return t('network.classificationTooltipSafe');
+      case 'MALICIOUS': return t('network.classificationTooltipMalicious');
+      default: return t('network.classificationTooltipUnverified');
     }
   },
 
@@ -575,12 +586,13 @@ window.Pages['network'] = {
     ].filter((v) => v !== undefined && v !== null && v !== '').join(' ').toLowerCase();
 
     const riskDisplay = this._classificationLabel(c.classification);
+    const riskHelp = this._classificationTooltip(c.classification);
 
     if (simpleView) {
       // Simple view: just show IP, port, and risk
       return `<div class="list-row connection-row" data-ip="${escapeHtml(remoteAddress)}" data-search="${escapeHtml(searchBlob)}" data-risk="${escapeHtml(c.classification || 'UNKNOWN')}" data-state="${escapeHtml(state)}" style="display:flex; justify-content:space-between; align-items:center; padding:8px 12px; border-left:3px solid ${borderColor}; background:var(--bg-surface); border-radius:4px;">
         <div style="font-weight:500; font-family:monospace; font-size:0.9rem;">${escapeHtml(remoteAddress)}:${escapeHtml(remotePort)}${hostname}</div>
-        <div style="font-size:0.75rem; font-weight:600; color:${badgeColor}; background:${badgeColor}15; padding:3px 6px; border-radius:4px;">${escapeHtml(riskDisplay)}</div>
+        <div title="${escapeHtml(riskHelp)}" style="font-size:0.75rem; font-weight:600; color:${badgeColor}; background:${badgeColor}15; padding:3px 6px; border-radius:4px;">${escapeHtml(riskDisplay)}</div>
       </div>`;
     } else {
       // Technical view: show full details
@@ -590,7 +602,7 @@ window.Pages['network'] = {
             <div style="font-weight:600; font-family:monospace; word-break:break-all;">${stateBadge}${escapeHtml(remoteAddress)}:${escapeHtml(remotePort)}${service}${hostname}</div>
             <div class="page-subtitle" style="font-size:0.85rem; word-break:break-all;">${escapeHtml(t('network.localConnection', { localIp: localAddress, localPort: localPort, proc: proc }))}</div>
           </div>
-          <div style="font-size:0.75rem; font-weight:600; color:${badgeColor}; background:${badgeColor}15; padding:4px 8px; border-radius:4px;">${escapeHtml(riskDisplay)}</div>
+          <div title="${escapeHtml(riskHelp)}" style="font-size:0.75rem; font-weight:600; color:${badgeColor}; background:${badgeColor}15; padding:4px 8px; border-radius:4px;">${escapeHtml(riskDisplay)}</div>
         </div>
       </div>`;
     }
@@ -1264,15 +1276,15 @@ if (content) this.paintHistoryChart(content).catch(() => {});
       } else if (!sfMin) {
         html += `<div style="display:flex; flex-direction:column; gap:8px; font-size:0.85rem;">
           <div style="display:flex; align-items:center; justify-content:space-between;">
-            <span style="display:flex; align-items:center; gap:6px;"><span style="width:9px; height:9px; border-radius:50%; background:var(--ok); display:inline-block;"></span>${escapeHtml(t('network.flagSafe'))}</span>
+            <span title="${escapeHtml(this._classificationTooltip('SAFE'))}" style="display:flex; align-items:center; gap:6px;"><span style="width:9px; height:9px; border-radius:50%; background:var(--ok); display:inline-block;"></span>${escapeHtml(t('network.flagSafe'))}</span>
             <span style="font-weight:600; color:var(--ok);">${safeCount}</span>
           </div>
           <div style="display:flex; align-items:center; justify-content:space-between;">
-            <span style="display:flex; align-items:center; gap:6px;"><span style="width:9px; height:9px; border-radius:50%; background:var(--warn); display:inline-block;"></span>${escapeHtml(t('network.flagUnverified'))}</span>
+            <span title="${escapeHtml(this._classificationTooltip('UNKNOWN'))}" style="display:flex; align-items:center; gap:6px;"><span style="width:9px; height:9px; border-radius:50%; background:var(--warn); display:inline-block;"></span>${escapeHtml(t('network.flagUnverified'))}</span>
             <span style="font-weight:600; color:var(--warn);">${unknownCount}</span>
           </div>
           <div style="display:flex; align-items:center; justify-content:space-between;">
-            <span style="display:flex; align-items:center; gap:6px;"><span style="width:9px; height:9px; border-radius:50%; background:var(--danger); display:inline-block;"></span>${escapeHtml(t('network.flagMalicious'))}</span>
+            <span title="${escapeHtml(this._classificationTooltip('MALICIOUS'))}" style="display:flex; align-items:center; gap:6px;"><span style="width:9px; height:9px; border-radius:50%; background:var(--danger); display:inline-block;"></span>${escapeHtml(t('network.flagMalicious'))}</span>
             <span style="font-weight:600; color:var(--danger);">${maliciousCount}</span>
           </div>
         </div>`;
@@ -1344,7 +1356,7 @@ if (content) this.paintHistoryChart(content).catch(() => {});
         html += `<div class="heatmap-heading">
           <div><h3>${escapeHtml(t('network.heatmapTitle'))}<button class="card-minimize-btn" data-card-id="heatmap" title="${escapeHtml(minimizeLabel)}" aria-label="${escapeHtml(minimizeLabel)}">${hmMin ? '&#9660;' : '&#9650;'}</button></h3>
           <p>${escapeHtml(t('network.heatmapCounts', { total: totalConnectionsCount, filtered: filteredConnectionsCount, mapped: mappedCount }))}</p></div>
-          ${hmMin ? '' : `<div class="heatmap-legend"><span class="heatmap-risk-safe">${riskCounts.SAFE} ${escapeHtml(t('network.heatmapLegendSafe'))}</span><span class="heatmap-risk-unknown">${riskCounts.UNKNOWN} ${escapeHtml(t('network.heatmapLegendUnverified'))}</span><span class="heatmap-risk-malicious">${riskCounts.MALICIOUS} ${escapeHtml(t('network.heatmapLegendMalicious'))}</span></div>`}
+          ${hmMin ? '' : `<div class="heatmap-legend"><span class="heatmap-risk-safe" title="${escapeHtml(this._classificationTooltip('SAFE'))}">${riskCounts.SAFE} ${escapeHtml(t('network.heatmapLegendSafe'))}</span><span class="heatmap-risk-unknown" title="${escapeHtml(this._classificationTooltip('UNKNOWN'))}">${riskCounts.UNKNOWN} ${escapeHtml(t('network.heatmapLegendUnverified'))}</span><span class="heatmap-risk-malicious" title="${escapeHtml(this._classificationTooltip('MALICIOUS'))}">${riskCounts.MALICIOUS} ${escapeHtml(t('network.heatmapLegendMalicious'))}</span></div>`}
         </div>`;
         if (!hmMin) html += '<div id="heatmapWidgetMount"></div>';
         this._heatmapData = { connections: filteredConnections, geoData };
@@ -1372,11 +1384,11 @@ if (content) this.paintHistoryChart(content).catch(() => {});
             <option value="CLOSE_WAIT" ${this._connectionStateFilter === 'CLOSE_WAIT' ? 'selected' : ''}>${escapeHtml(t('network.stateFilterCloseWait'))}</option>
             <option value="BOUND" ${this._connectionStateFilter === 'BOUND' ? 'selected' : ''}>${escapeHtml(t('network.stateFilterBound'))}</option>
           </select>
-          <select id="connectionRiskFilter" style="padding:6px 10px; border-radius:8px; border:1px solid var(--glass-border); background:var(--bg-surface); color:inherit; font-size:0.85rem;">
+          <select id="connectionRiskFilter" title="${escapeHtml(t('network.securityFlags'))}" style="padding:6px 10px; border-radius:8px; border:1px solid var(--glass-border); background:var(--bg-surface); color:inherit; font-size:0.85rem;">
             <option value="all" ${this._connectionRiskFilter === 'all' ? 'selected' : ''}>${escapeHtml(t('network.riskFilterAll'))}</option>
-            <option value="SAFE" ${this._connectionRiskFilter === 'SAFE' ? 'selected' : ''}>${escapeHtml(t('network.riskFilterSafe'))}</option>
-            <option value="UNKNOWN" ${this._connectionRiskFilter === 'UNKNOWN' ? 'selected' : ''}>${escapeHtml(t('network.riskFilterUnverified'))}</option>
-            <option value="MALICIOUS" ${this._connectionRiskFilter === 'MALICIOUS' ? 'selected' : ''}>${escapeHtml(t('network.riskFilterMalicious'))}</option>
+            <option value="SAFE" title="${escapeHtml(this._classificationTooltip('SAFE'))}" ${this._connectionRiskFilter === 'SAFE' ? 'selected' : ''}>${escapeHtml(t('network.riskFilterSafe'))}</option>
+            <option value="UNKNOWN" title="${escapeHtml(this._classificationTooltip('UNKNOWN'))}" ${this._connectionRiskFilter === 'UNKNOWN' ? 'selected' : ''}>${escapeHtml(t('network.riskFilterUnverified'))}</option>
+            <option value="MALICIOUS" title="${escapeHtml(this._classificationTooltip('MALICIOUS'))}" ${this._connectionRiskFilter === 'MALICIOUS' ? 'selected' : ''}>${escapeHtml(t('network.riskFilterMalicious'))}</option>
           </select>
           <input type="text" id="connectionSearch" placeholder="${escapeHtml(t('network.searchPlaceholder'))}"
             value="${escapeHtml(this._connectionQuery || '')}"

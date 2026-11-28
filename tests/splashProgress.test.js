@@ -22,14 +22,22 @@ describe('splash progress sequencing', () => {
     expect(html).toMatch(/html\[data-theme="light"\][\s\S]*?\.wordmark\s*\{\s*filter:\s*brightness\(0\);\s*\}/);
   });
 
-  function bootstrapSplash() {
+  function bootstrapSplash({ holdTransition = false } = {}) {
     const html = fs.readFileSync(path.join(__dirname, '../src/ui/pages/splash.html'), 'utf8');
     const match = html.match(/<script>([\s\S]*?)<\/script>/);
     if (!match) throw new Error('Splash script not found');
 
     const listeners = {};
     const label = { textContent: 'Starting Soterios...' };
-    const fill = { style: {} };
+    let transitionComplete = !holdTransition;
+    const fillListeners = {};
+    const fill = {
+      style: {},
+      parentElement: { getBoundingClientRect: () => ({ width: 250 }) },
+      getBoundingClientRect: () => ({ width: transitionComplete ? (fill.style.width === '100%' ? 250 : 0) : 0 }),
+      addEventListener: (name, callback) => { fillListeners[name] = callback; },
+      removeEventListener: (name) => { delete fillListeners[name]; }
+    };
     const readyShown = jest.fn();
 
     const context = {
@@ -58,7 +66,16 @@ describe('splash progress sequencing', () => {
     };
 
     vm.runInNewContext(match[1], context);
-    return { label, fill, listeners, readyShown };
+    return {
+      label,
+      fill,
+      listeners,
+      readyShown,
+      finishTransition() {
+        transitionComplete = true;
+        if (fillListeners.transitionend) fillListeners.transitionend({ propertyName: 'width' });
+      }
+    };
   }
 
   it('jumps to the latest label when a burst arrives faster than the hold time', () => {
@@ -110,6 +127,30 @@ describe('splash progress sequencing', () => {
 
     jest.advanceTimersByTime(100);
     expect(readyShown).toHaveBeenCalledTimes(1);
+  });
+
+  it('waits for the progress bar transition before acknowledging Ready', () => {
+    const { listeners, readyShown, finishTransition } = bootstrapSplash({ holdTransition: true });
+
+    listeners['splash:progress']({ label: 'Ready', pct: 100 });
+    jest.advanceTimersByTime(400);
+    expect(readyShown).not.toHaveBeenCalled();
+
+    finishTransition();
+    expect(readyShown).toHaveBeenCalledTimes(1);
+  });
+
+  it('gates splash dismissal on both renderer readiness and the Ready acknowledgment', () => {
+    const main = fs.readFileSync(path.join(__dirname, '../src/main/main.js'), 'utf8');
+    const handlerStart = main.indexOf("ipcMain.handle('app:ready'");
+    const handlerEnd = main.indexOf('  const dbPath', handlerStart);
+    const handlers = main.slice(handlerStart, handlerEnd);
+
+    expect(handlerStart).toBeGreaterThanOrEqual(0);
+    expect(handlers).toContain('rendererStartupReady = true');
+    expect(handlers).toContain('if (splashReadyShown) dismissSplash()');
+    expect(handlers).toContain('if (rendererStartupReady) dismissSplash()');
+    expect(handlers).not.toMatch(/mainWindow\.show\(\)/);
   });
 
   it('updates the progress bar for label-less messages immediately', () => {

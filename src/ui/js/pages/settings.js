@@ -2,12 +2,14 @@ let savedTheme = 'dark';
 let unsubscribeUpdateStatus = null;
 
 function translateUpdateStatus(status) {
-  if (!status || !status.messageKey) return status.message || '';
+  if (!status) return '';
+  const messageKey = status.messageKey || (status.status === 'error' ? 'settings.updates.errorUnexpected' : null);
+  if (!messageKey) return status.message || '';
   const vars = {};
   if (status.version) vars.version = status.version;
   if (status.progress && typeof status.progress.percent === 'number') vars.percent = Math.round(status.progress.percent);
-  const translated = window.I18n?.t(status.messageKey, vars) ?? '';
-  return translated && translated !== status.messageKey ? translated : (status.message || '');
+  const translated = window.I18n?.t(messageKey, vars) ?? '';
+  return translated && translated !== messageKey ? translated : (status.status === 'error' ? '' : (status.message || ''));
 }
 
 window.Pages = window.Pages || {};
@@ -284,7 +286,8 @@ window.Pages.settings = {
 
         <div class="card">
           <div class="panel-title" style="margin-bottom:16px;">${escapeHtml(t('settings.updates'))}</div>
-          <div id="updateStatusText" style="margin-top:12px; font-size:0.85rem; color:var(--text-muted);">${escapeHtml(t('settings.checkingUpdateStatus'))}</div>
+          <div id="updateStatusText" style="margin-top:12px; font-size:0.85rem; color:var(--text-muted); min-width:0; max-width:100%; overflow-wrap:anywhere;">${escapeHtml(t('settings.checkingUpdateStatus'))}</div>
+          <a href="https://github.com/chrisriv10/Soterios/releases/latest" id="updateReleaseLink" hidden style="margin-top:8px; color:var(--accent-primary); overflow-wrap:anywhere;">${escapeHtml(t('settings.updates.viewReleases'))}</a>
           <div style="margin-top:12px; display:flex; gap:8px; flex-wrap:wrap;">
             <button class="btn btn-primary" id="checkUpdatesBtn">${escapeHtml(t('settings.checkUpdates'))}</button>
             <button class="btn btn-secondary" id="installUpdateBtn" disabled>${escapeHtml(t('settings.installUpdate'))}</button>
@@ -793,15 +796,27 @@ body.innerHTML = `
 
     const updateStatusEl = container.querySelector('#updateStatusText');
     const installUpdateBtn = container.querySelector('#installUpdateBtn');
+    const updateReleaseLink = container.querySelector('#updateReleaseLink');
+
+    if (updateReleaseLink) {
+      updateReleaseLink.addEventListener('click', (event) => {
+        event.preventDefault();
+        window.api.invoke('shell:openExternal', 'https://github.com/chrisriv10/Soterios/releases/latest');
+      });
+    }
+
+    function showUpdateStatus(status) {
+      updateStatusEl.textContent = translateUpdateStatus(status) || t('settings.updateUnavailable');
+      installUpdateBtn.disabled = status?.status !== 'ready';
+      if (updateReleaseLink) updateReleaseLink.hidden = status?.status !== 'error';
+    }
 
     async function refreshUpdateStatus() {
       try {
         const status = await window.api.invoke('update:status');
-        updateStatusEl.textContent = translateUpdateStatus(status) || t('settings.updateUnavailable');
-        installUpdateBtn.disabled = status.status !== 'ready';
-      } catch (err) {
-        updateStatusEl.textContent = err.message || t('settings.updateReadError');
-        installUpdateBtn.disabled = true;
+        showUpdateStatus(status);
+      } catch (_) {
+        showUpdateStatus({ status: 'error', messageKey: 'settings.updates.errorUnexpected' });
       }
     }
 
@@ -820,8 +835,8 @@ body.innerHTML = `
       try {
         await window.api.invoke('update:check');
         await refreshUpdateStatus();
-      } catch (err) {
-        updateStatusEl.textContent = err.message || String(err);
+      } catch (_) {
+        showUpdateStatus({ status: 'error', messageKey: 'settings.updates.errorUnexpected' });
       } finally {
         setButtonLoading(btn, false);
       }
@@ -830,8 +845,9 @@ body.innerHTML = `
     installUpdateBtn.addEventListener('click', async () => {
       try {
         await window.api.invoke('update:install');
-      } catch (err) {
-        updateStatusEl.textContent = err.message || String(err);
+      } catch (_) {
+        updateStatusEl.textContent = t('settings.updates.installFailed');
+        if (updateReleaseLink) updateReleaseLink.hidden = false;
       }
     });
 

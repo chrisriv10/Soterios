@@ -247,7 +247,7 @@ summary:focus-visible {
 .hero h1 {
   max-width: 1000px;
   margin: 0;
-  font-size: clamp(3.8rem, 6.8vw, 6.6rem);
+  font-size: clamp(3.8rem, 6vw, 5.6rem);
   font-weight: 430;
   letter-spacing: -.075em;
   line-height: .95;
@@ -325,16 +325,16 @@ summary:focus-visible {
 .hero-brand-mark-crop {
   position: relative;
   flex: 0 0 auto;
-  width: min(100%, 27rem);
+  width: min(100%, 31rem);
   height: 31rem;
   overflow: hidden;
 }
 .hero-brand-mark {
   position: absolute;
-  top: 46%;
+  top: 50%;
   left: 50%;
   display: block;
-  width: min(50rem, 210%);
+  width: 100%;
   max-width: none;
   height: auto;
   transform: translate(-50%, -50%);
@@ -539,8 +539,6 @@ summary:focus-visible {
 
 .site-footer { padding-block: 2rem; border-top: 1px solid var(--night-line); }
 .footer-row { display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 2rem; }
-.brand-footer .brand-mark { width: 30px; height: 30px; }
-.brand-footer .brand-wordmark { width: 94px; }
 .footer-row > p { margin: 0; color: var(--night-muted); font-size: .82rem; }
 .footer-links { display: flex; flex-wrap: wrap; justify-content: end; gap: .8rem 1.2rem; }
 .footer-links a { font-size: .8rem; }
@@ -585,7 +583,7 @@ summary:focus-visible {
   .hero h1 { font-size: clamp(4rem, 9vw, 6.6rem); }
   .hero-brand { min-height: clamp(27rem, 70vw, 34rem); margin-right: 0; }
   .hero-brand-mark-crop { width: min(100%, 25rem); height: 29rem; }
-  .hero-brand-mark { width: min(46rem, 195%); }
+  .hero-brand-mark { width: 100%; }
   .privacy-layout { grid-template-columns: 1fr; }
   .privacy-copy { max-width: 740px; }
   .privacy-gallery { width: min(800px, 100%); min-height: 0; margin-inline: auto; padding-bottom: 4rem; }
@@ -612,7 +610,7 @@ summary:focus-visible {
   .hero-facts { gap: .55rem 1rem; margin-top: 1.6rem; font-size: .76rem; }
   .hero-brand { min-height: 28rem; }
   .hero-brand-mark-crop { height: 25rem; }
-  .hero-brand-mark { width: min(42rem, 190%); }
+  .hero-brand-mark { width: 100%; }
   .hero-brand-wordmark { width: min(78%, 23rem); margin-top: -1.2rem; }
   .screen-frame { border-radius: 9px; }
   .screen-cap { min-height: 36px; grid-template-columns: 1fr auto; padding-inline: .65rem; font-size: .62rem; }
