@@ -13,6 +13,7 @@
   --blue: #3289ff;
   --blue-strong: #005fcb;
   --brand-blue: #006dfc;
+  --brand-blue-hover: #005fdb;
   --header-glass: rgba(10, 17, 23, .76);
   --header-line: rgba(215, 232, 244, .16);
   --shadow-soft: 0 28px 80px rgba(0, 0, 0, .24);
@@ -35,6 +36,7 @@
   --blue: #3289ff;
   --blue-strong: #005fcb;
   --brand-blue: #006dfc;
+  --brand-blue-hover: #005fdb;
   --header-glass: rgba(237, 242, 244, .84);
   --header-line: rgba(33, 55, 70, .16);
   --shadow-soft: 0 28px 80px rgba(15, 33, 47, .16);
@@ -192,16 +194,16 @@ summary:focus-visible {
   align-items: center;
   justify-content: center;
   padding: 0 1.1rem;
-  border: 1px solid rgba(131, 183, 222, .48);
+  border: 1px solid var(--brand-blue);
   border-radius: 8px;
-  background: rgba(130, 186, 229, .13);
-  color: inherit;
+  background: var(--brand-blue);
+  color: #fff;
   font-size: .88rem;
   font-weight: 650;
   text-decoration: none;
   transition: background .2s ease, border-color .2s ease;
 }
-.nav-download:hover { border-color: rgba(131, 183, 222, .85); background: rgba(130, 186, 229, .23); }
+.nav-download:hover { border-color: var(--brand-blue-hover); background: var(--brand-blue-hover); }
 .menu-toggle { display: none; }
 
 .hero {
@@ -287,15 +289,15 @@ summary:focus-visible {
 }
 .button:hover { transform: translateY(-2px); }
 .button-primary {
-  border-color: rgba(204, 229, 246, .62);
-  background: linear-gradient(180deg, #a8d1f2, #80b5df);
-  box-shadow: 0 8px 25px rgba(47, 114, 166, .19), inset 0 1px rgba(255, 255, 255, .56);
-  color: #101c25;
+  border-color: var(--brand-blue);
+  background: var(--brand-blue);
+  box-shadow: 0 8px 25px rgba(0, 109, 252, .24), inset 0 1px rgba(255, 255, 255, .28);
+  color: #fff;
 }
 .button-primary:hover {
-  border-color: rgba(255, 255, 255, .88);
-  background: linear-gradient(180deg, #b8dcf7, #91c4eb);
-  box-shadow: 0 12px 30px rgba(47, 114, 166, .25), inset 0 1px rgba(255, 255, 255, .7);
+  border-color: var(--brand-blue-hover);
+  background: var(--brand-blue-hover);
+  box-shadow: 0 12px 30px rgba(0, 95, 219, .3), inset 0 1px rgba(255, 255, 255, .3);
 }
 .text-link { display: inline-flex; align-items: center; gap: .5rem; font-weight: 650; text-decoration: none; }
 .text-link-light { color: var(--night-ink); }
