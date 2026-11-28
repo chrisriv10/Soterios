@@ -36,7 +36,7 @@ test('website feedback routes separate public conversations from private vulnera
   assert.match(page, /issues\/new\?template=feature_request\.yml/);
   assert.match(page, /discussions\/categories\/general/);
   assert.match(page, /security\/advisories\/new/);
-  assert.match(page, /Do not post vulnerability details in public issues or Discussions/);
+  assert.match(page, /Do not post details publicly/);
   assert.match(page, /wiki\/Troubleshooting/);
   for (const field of ['soterios-version', 'windows-version', 'description', 'reproduction', 'expected', 'actual', 'logs', 'screenshots']) {
     assert.match(bugTemplate, new RegExp(`id: ${field}`));

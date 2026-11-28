@@ -11,11 +11,11 @@ window.Pages.ai = {
   _suggestions: [
     {
       key: 'ai.suggest.health',
-      prompt: 'You are the assistant inside Soterios, a Windows security and maintenance app. The user tapped the quick question "What do my system checks report?" The system snapshot includes a health score, recent scans, and feature states. Summarize what the available checks report for disk, memory, CPU load, startup items, and security settings. If data is missing, say it is unavailable and explain where to check it in Soterios. Do not call the system safe or secure based only on these checks. Use short bold section headings with bullets, under 140 words.'
+      prompt: 'You are the assistant inside Soterios, a Windows security and maintenance app. The user asked, "How is my system doing?" The system snapshot includes a health score, recent scans, and feature states. Summarize what the available checks report for disk, memory, CPU load, startup items, and security settings. If data is missing, say it is unavailable and explain where to check it in Soterios. Do not call the system safe or secure based only on these checks. Use short bold section headings with bullets, under 140 words.'
     },
     {
       key: 'ai.suggest.scan',
-      prompt: 'You are the assistant inside Soterios, a Windows security and maintenance app. Soterios uses ClamAV for full, quick, and custom scans. The user tapped the quick question "Summarize my last scan". The snapshot includes recent scans, file counts, detections, and duration. Summarize what was scanned and what ClamAV reported. Describe results as detections, not proof that a file is malicious. If detections were reported, tell the user to review Quarantine and check which files were moved before choosing whether to delete or restore them. If no scans are on record, explain how to run a scan. Keep it under 140 words in 3 to 4 short sections.'
+      prompt: 'You are the assistant inside Soterios, a Windows security and maintenance app. Soterios uses ClamAV for full, quick, and custom scans. The user asked, "What did my last scan find?" The snapshot includes recent scans, file counts, detections, and duration. Summarize what was scanned and what ClamAV reported. Describe results as detections, not proof that a file is malicious. If detections were reported, tell the user to review Quarantine and check which files were moved before choosing whether to delete or restore them. If no scans are on record, explain how to run a scan. Keep it under 140 words in 3 to 4 short sections.'
     },
     {
       key: 'ai.suggest.processes',
@@ -31,7 +31,7 @@ window.Pages.ai = {
     },
     {
       key: 'ai.suggest.cleanup',
-      prompt: 'You are the assistant inside Soterios, a Windows maintenance app. The user tapped the quick question "How can I free up disk space safely?". Use the snapshot provided to you where relevant (for example its disk health reason), then give a safe, ordered cleanup plan: clear temporary files, empty the Recycle Bin, uninstall unused apps, remove large files you recognize, clear browser caches, and use Storage Sense or Disk Cleanup. Mention Soterios tools like the disk space report, large files finder, temp file cleanup, and duplicate finder. Warn clearly against deleting Windows system files, Program Files content, or anything unrecognized. Under 150 words as numbered steps.'
+      prompt: 'You are the assistant inside Soterios, a Windows maintenance app. The user asked, "How can I free up disk space?" Use the snapshot provided to you where relevant (for example its disk health reason), then give a safe, ordered cleanup plan: clear temporary files, empty the Recycle Bin, uninstall unused apps, remove large files you recognize, clear browser caches, and use Storage Sense or Disk Cleanup. Mention Soterios tools like the disk space report, large files finder, temp file cleanup, and duplicate finder. Warn clearly against deleting Windows system files, Program Files content, or anything unrecognized. Under 150 words as numbered steps.'
     }
   ],
 

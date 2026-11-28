@@ -9,7 +9,7 @@
   if (appVersionContext) {
     const appVersion = new URLSearchParams(window.location.search).get('appVersion');
     if (appVersion && /^(?:v)?\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/.test(appVersion)) {
-      appVersionContext.textContent = 'Opened from Soterios version ' + appVersion + '. Only the version number is included in the URL. No diagnostics or device information is sent.';
+      appVersionContext.textContent = 'App version: ' + appVersion;
       appVersionContext.hidden = false;
     }
   }
