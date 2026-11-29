@@ -24,10 +24,3 @@ tests/fixtures/screenshots/*.png
 coverage/
 coverage-node/
 coverage-jest/
-/trailer/node_modules/
-/trailer/out/
-/trailer/public/audio/*.mp3
-/trailer/public/audio/*.m4a
-/trailer/public/audio/*.wav
-/trailer/public/audio/*.aac
-/trailer/props/public-licensed.json
