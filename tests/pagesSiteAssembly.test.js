@@ -24,6 +24,7 @@ test('Pages assembly copies the landing page while preserving the signed feed', 
     fs.mkdirSync(feedDir, { recursive: true });
     fs.mkdirSync(path.join(sourceDir, 'feedback'), { recursive: true });
     fs.mkdirSync(path.join(sourceDir, 'assets', 'site'), { recursive: true });
+    fs.mkdirSync(path.join(sourceDir, 'assets', 'site', 'video'), { recursive: true });
     fs.writeFileSync(path.join(sourceDir, 'index.html'), '<h1>Landing page fixture</h1>');
     fs.writeFileSync(path.join(sourceDir, 'site.css'), 'body { color: #123; }');
     fs.writeFileSync(path.join(sourceDir, 'site.js'), 'window.fixture = true;');
@@ -32,6 +33,7 @@ test('Pages assembly copies the landing page while preserving the signed feed', 
     fs.writeFileSync(path.join(sourceDir, 'assets', 'brand-logo.png'), 'logo');
     fs.writeFileSync(path.join(sourceDir, 'assets', 'soteriosTextLogo.png'), 'wordmark');
     fs.writeFileSync(path.join(sourceDir, 'assets', 'site', 'hero.webp'), 'site image');
+    fs.writeFileSync(path.join(sourceDir, 'assets', 'site', 'video', 'trailer.mp4'), 'site video');
     fs.writeFileSync(path.join(sourceDir, 'private.txt'), 'must not be published');
     fs.writeFileSync(path.join(feedDir, 'manifest.json'), '{"fixture":"signed-feed"}');
 
@@ -45,6 +47,7 @@ test('Pages assembly copies the landing page while preserving the signed feed', 
     assert.equal(fs.readFileSync(path.join(siteDir, 'assets', 'brand-logo.png'), 'utf8'), 'logo');
     assert.equal(fs.readFileSync(path.join(siteDir, 'assets', 'soteriosTextLogo.png'), 'utf8'), 'wordmark');
     assert.equal(fs.readFileSync(path.join(siteDir, 'assets', 'site', 'hero.webp'), 'utf8'), 'site image');
+    assert.equal(fs.readFileSync(path.join(siteDir, 'assets', 'site', 'video', 'trailer.mp4'), 'utf8'), 'site video');
     assert.equal(fs.readFileSync(path.join(feedDir, 'manifest.json'), 'utf8'), '{"fixture":"signed-feed"}');
     assert.equal(fs.existsSync(path.join(siteDir, 'private.txt')), false);
   });
