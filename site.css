@@ -237,7 +237,7 @@ summary:focus-visible {
 @media (min-width: 981px) {
   .hero:not(.feedback-hero) .hero-copy {
     position: relative;
-    top: clamp(-7.5rem, -9vw, -5rem);
+    top: calc(clamp(-7.5rem, -9vw, -5rem) + .625rem);
   }
 }
 .eyebrow {
