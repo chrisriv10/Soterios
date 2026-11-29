@@ -1,0 +1,40 @@
+# Dependabot version updates for npm, GitHub Actions, and Cargo.
+# Docs: https://docs.github.com/en/code-security/dependabot/dependabot-version-updates/configuration-options-for-the-dependabot.yml-file
+version: 2
+updates:
+  # Root npm dependencies (package.json).
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      npm-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
+
+  # GitHub Actions used in .github/workflows/*.yml.
+  # Only minor and patch bumps are grouped; major bumps get their own PRs for manual review.
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # Rust dependencies for the native process inspector.
+  # rust-toolchain.toml is not a Cargo manifest, so Dependabot leaves the pinned toolchain alone.
+  - package-ecosystem: "cargo"
+    directory: "/native/process-inspector"
+    schedule:
+      interval: "weekly"
+    groups:
+      cargo-minor-and-patch:
+        update-types:
+          - "minor"
+          - "patch"
