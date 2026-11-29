@@ -9,6 +9,8 @@ updates:
       interval: "weekly"
     groups:
       npm-minor-and-patch:
+        patterns:
+          - "*"
         update-types:
           - "minor"
           - "patch"
@@ -35,6 +37,8 @@ updates:
       interval: "weekly"
     groups:
       cargo-minor-and-patch:
+        patterns:
+          - "*"
         update-types:
           - "minor"
           - "patch"
