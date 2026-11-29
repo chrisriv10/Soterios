@@ -1,0 +1,46 @@
+# Soterios v1.5.0
+
+**Released November 28, 2026**
+
+Soterios 1.5.0 adds dashboard customization and several tools for reviewing and maintaining a Windows PC. It also improves startup behavior, update errors, and the Security Audit.
+
+## Highlights
+
+- **Customize the Dashboard:** choose six status cards and set their order.
+- **Windows Debloat:** review optional Store apps and remove selected packages for the current user.
+- **Process history:** review previously observed process activity.
+- **Hardware status:** check CPU and GPU temperatures when available, and review disk SMART health.
+- **System Restore:** review restore points and create a checkpoint.
+- **Removable drives:** prompt for a scan when a drive is connected, with optional automatic scanning.
+- **Help & Feedback:** open documentation, report a bug, suggest a feature, or submit general feedback from Settings. Security issues have a private reporting route.
+- **Security Audit:** improved SMBv1 detection and clearer status labels.
+- **Website and interface:** new product website, updated help content, layout fixes, and localization improvements.
+- **Browser extension and updater:** refined extension verification and packaging, updater error messages, and release metadata validation.
+- **Reliability and security:** safer quarantine restores, stricter settings validation, safer maintenance paths, and more reliable shutdown and recovery behavior.
+
+## Download
+
+- [Windows installer](https://github.com/chrisriv10/Soterios/releases/download/v1.5.0/Soterios-Setup-1.5.0.exe)
+- [Browser extension package](https://github.com/chrisriv10/Soterios/releases/download/v1.5.0/soterios-extension-2.1.1.zip)
+- [Release checksums](https://github.com/chrisriv10/Soterios/releases/download/v1.5.0/SHA256SUMS.txt)
+- [All release assets](https://github.com/chrisriv10/Soterios/releases/tag/v1.5.0)
+- [Full changelog](https://github.com/chrisriv10/Soterios/compare/v1.4.1...v1.5.0)
+
+## Requirements and verification
+
+- Windows 10 or 11, x64
+- The per-machine installer and application require administrator approval.
+- The installer is **not Authenticode-signed**.
+- Some definition updates, online lookups, and browser reputation checks require an internet connection.
+
+Download `SHA256SUMS.txt` with the installer. In PowerShell, calculate the installer hash:
+
+```powershell
+Get-FileHash .\Soterios-Setup-1.5.0.exe -Algorithm SHA256
+```
+
+Compare the SHA-256 value with the installer entry in `SHA256SUMS.txt`.
+
+## Thanks
+
+Thanks to Huzaifa Jamil and Rohit Kishor Bhamare for their contributions, and to Dependabot for dependency updates.

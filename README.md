@@ -1,213 +1,185 @@
 <p align="center">
-<img src="assets/soteriosLogo.png" alt="Soterios" width="300" />
+  <img src="assets/soteriosLogo.png" alt="Soterios" width="300" />
 </p>
 
 <p align="center">
-<strong>Open-source, local-first security and system maintenance suite built for Windows.</strong><br/>
-Scan files, inspect processes, audit your system, manage your firewall, test password strength, and check known breaches privately.
+  <strong>Free, open-source security and system maintenance software for Windows.</strong>
 </p>
 
 <p align="center">
-<a href="https://github.com/chrisriv10/Soterios/releases/latest"><img src="https://img.shields.io/github/v/release/chrisriv10/Soterios?style=flat-square&label=Latest%20Release" alt="Latest Release" /></a>
-<a href="https://github.com/chrisriv10/Soterios/releases/latest"><img src="https://img.shields.io/github/downloads/chrisriv10/Soterios/total?style=flat-square&label=Downloads" alt="Downloads" /></a>
-<a href="https://github.com/chrisriv10/Soterios/actions/workflows/build-all.yml"><img src="https://github.com/chrisriv10/Soterios/actions/workflows/build-all.yml/badge.svg" alt="Windows Build" /></a>
-<a href="https://github.com/chrisriv10/Soterios/actions/workflows/codeql.yml"><img src="https://github.com/chrisriv10/Soterios/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" /></a>
-<a href="https://github.com/chrisriv10/Soterios/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
+  <a href="https://chrisriv10.github.io/Soterios/">Website</a> ·
+  <a href="https://github.com/chrisriv10/Soterios/releases/latest">Latest release</a> ·
+  <a href="https://github.com/chrisriv10/Soterios/wiki">Documentation</a> ·
+  <a href="https://chrisriv10.github.io/Soterios/feedback/">Help &amp; Feedback</a>
 </p>
 
----
+<p align="center">
+  <a href="https://github.com/chrisriv10/Soterios/releases/latest"><img src="https://img.shields.io/github/v/release/chrisriv10/Soterios?style=flat-square&label=Latest%20Release" alt="Latest Release" /></a>
+  <a href="https://github.com/chrisriv10/Soterios/releases/latest"><img src="https://img.shields.io/github/downloads/chrisriv10/Soterios/total?style=flat-square&label=Downloads" alt="Downloads" /></a>
+  <a href="https://github.com/chrisriv10/Soterios/actions/workflows/build-all.yml"><img src="https://github.com/chrisriv10/Soterios/actions/workflows/build-all.yml/badge.svg" alt="Windows Build" /></a>
+  <a href="https://github.com/chrisriv10/Soterios/actions/workflows/codeql.yml"><img src="https://github.com/chrisriv10/Soterios/actions/workflows/codeql.yml/badge.svg" alt="CodeQL" /></a>
+  <a href="https://github.com/chrisriv10/Soterios/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue?style=flat-square" alt="MIT License" /></a>
+</p>
 
-## Download & Install
+## Download and install
 
-| Requirement | Details |
-|-------------|---------|
-| OS | Windows 10/11 (x64) |
-| Platform | Windows only; macOS and Linux are not supported (`dist:mac` / `dist:linux` scripts are packaging experiments only) |
-| Privileges | Administrator required for the installer; privileged features need elevation, everyday features run in a normal session |
+Soterios supports **Windows 10 and 11, x64**. The per-machine installer and application require administrator approval. Some features also need an internet connection for updates or optional lookups.
 
-Many security and maintenance features rely on Windows-specific APIs and integrations (Defender, Firewall, WMI/CIM, Registry, scheduled tasks).
+Download the current installer from [GitHub Releases](https://github.com/chrisriv10/Soterios/releases/latest). Releases include a Chromium extension package.
 
-Download the latest Windows release from the **[releases page](https://github.com/chrisriv10/Soterios/releases/latest)** (NSIS installer, per-machine install). At runtime, privileged features — firewall changes, Defender controls, system audits, process memory dumps, and some maintenance operations — need elevation and report access-denied errors without it. Everyday features such as scanning your own files, viewing reports, and the password tools work in a normal session.
+The Windows installer is **not Authenticode-signed**. Download `SHA256SUMS.txt` alongside the installer and compare its hash in PowerShell:
 
-Releases also include a versioned `soterios-extension-<version>.zip`, a Chromium Manifest V3 package for sideloading or store submission. The extension is bundled in the desktop installer resources and can also be built independently (see [Build Installers](#build-installers)).
+```powershell
+Get-FileHash .\Soterios-Setup-*.exe -Algorithm SHA256
+```
 
----
+Compare the displayed SHA-256 value with the installer entry in `SHA256SUMS.txt`.
 
 ## Features
 
-- **Malware protection** — quick, full, and custom scans powered by ClamAV with definition updates, scheduled scans, live progress metrics, cancellation, and saved reports (PDF/CSV export); quarantine with restore (optionally trusting the file's hash for future scans) or permanent delete; Windows Defender controls including real-time monitoring toggle with state verification and a read-only Defender threat-history viewer; folder watching with automatic scanning of new files; opt-in removable-drive detection with scan prompts and optional auto-scan; one-click Emergency Lockdown with an interface/service/IP allowlist
-- **System visibility** — Rust-backed Process Inspector with risk scoring and reputation checks, Task Manager-style actions (terminate, restart, suspend/resume, priority, affinity, memory dumps), detection of Office/PDF-spawned script hosts and processes with an unexpected parent, and persistent process history with configurable retention; CPU/GPU temperature monitoring with graceful unavailable states; disk SMART health monitoring with graceful unknown states; Windows Security Audit (Defender, UAC, Windows Update, BitLocker, PowerShell policy, Secure Boot) with per-section management actions; in-app scan and system reports
-- **Network & firewall** — firewall profile status, rule summaries, multi-select bulk rule actions, and rule import/export, plus an endpoint activity radar for live connections; active connections, interface activity, an adaptive geo activity map with selectable history ranges, suspicious-connection alerts, and domain/IP blocklists; VPN on/off control with tray toggle, auto-connect, and guided provider setup
-- **Privacy & credential safety** — local password generator and strength checker, HIBP k-anonymity password leak checks, and XposedOrNot email breach checks; one-toggle Privacy Mode (desktop app and browser extension) that disables external lookups and history/data-sharing features and restores them when turned off
-- **Maintenance & system tools** — Maintenance Scheduler with configurable auto-clean policies, per-script settings, run-now overrides, and a Safety Vault that stages files before deletion; temp file cleanup, disk reports, large file and duplicate finders, secure file shredder, startup and persistence monitoring, and Windows services, scheduled tasks, hosts file, and network reports; power-plan optimization; software uninstaller with leftover cleanup; read-only System Restore point listing with explicit user-confirmed manual checkpoint creation
-- **Browser extension** — Chromium Manifest V3 companion with local password reuse detection, breach/reuse toolbar badge, Google Safe Browsing phishing/malware warnings, a signed threat feed (CERT Polska + URLhaus), ad and tracker blocking from packaged filter lists, matching themes, and optional continuous protection for HTTP/HTTPS sites
-- **Local AI assistant** — optional Ollama integration restricted to localhost, with a system context snapshot, quick questions, and a fixed set of safe on-request actions (scans, health score, security overview, system monitor, process viewer, password generator, duplicate finder, persistence scan, report generation)
-- **Dashboard & usability** — guided first-run setup wizard (theme, language, real-time protection, notifications, privacy mode, browser extension install; replayable from Settings); health score, scan status, warnings, quarantine count, and a tray dashboard; automatic update checks; multiple built-in themes and 15 locales, switchable from Settings
-
----
+- **Malware Scanner:** Scan files with ClamAV, review detections, and manage quarantined files. Soterios can also show Microsoft Defender status and threat history.
+- **Security Audit:** Review Windows security settings, including Defender, UAC, Windows Update, BitLocker, Secure Boot, PowerShell policy, and SMBv1.
+- **Process Inspector:** Inspect running processes, resource use, risk indicators, and saved process history.
+- **Network Monitor and Firewall:** Review active connections and network activity, then inspect and manage Windows Firewall rules.
+- **Password Tools:** Generate passwords, check strength, and run optional breach checks.
+- **Maintenance:** Find large or duplicate files, clear temporary files, schedule cleanup, and review startup items and system reports.
+- **Windows Debloat:** Review optional Store apps and remove selected packages for the current user.
+- **System Restore:** Review restore points and create a checkpoint.
+- **Hardware status:** View CPU and GPU temperatures when sensors are available, and review disk SMART health.
+- **Browser extension:** Check password reuse, use Google Safe Browsing, apply signed threat-feed warnings, and block ads and trackers.
+- **Optional Ollama assistant:** Ask about your system or request supported Soterios actions using Ollama running on your PC.
+- **Dashboard and Help & Feedback:** Choose six status cards and set their order, then open support, documentation, or feedback from Settings.
 
 ## Screenshots
 
-UI screenshots are **not committed to the repo**. To capture for a PR: run `npm run capture:screenshots` (or `npm start` manually) and attach PNGs to the PR (see [tests/fixtures/screenshots/README.md](tests/fixtures/screenshots/README.md)).
+These are screenshots of the application:
 
----
+<p align="center">
+  <img src="assets/site/screenshots/maintenance.png" alt="Soterios Maintenance page showing system maintenance tools" width="900" />
+</p>
+
+<p align="center">
+  <img src="assets/site/screenshots/privacy-settings.png" alt="Soterios Privacy settings page" width="760" />
+</p>
 
 ## Privacy
 
-Soterios does **not** collect telemetry or analytics. Scanning and system analysis run locally on your machine. Network calls occur **only** when a feature that needs them is active.
+Soterios does not include telemetry or analytics. System inspection, scanning, and maintenance run on your PC. Some features contact external services when you use them:
 
-| Feature | Service | Privacy behavior |
-|---------|---------|------------------|
-| Password leak checks | [Have I Been Pwned – Pwned Passwords](https://haveibeenpwned.com/Passwords) | K-anonymity: only the first 5 characters of the SHA-1 hash are sent; the browser extension never sends your plaintext password to the desktop app |
-| Email breach checks | [XposedOrNot](https://xposedornot.com/) | Queried only when you run an email breach check |
-| Page warnings (extension) | [Google Safe Browsing v5](https://developers.google.com/safe-browsing) | Checks the current page's URL only; results are cached in-session to reduce lookups |
-| Threat feed (extension) | CERT Polska + URLhaus | Signed indicator feed, fetched on a fixed schedule independently of your browsing activity |
+| Feature | Service and data |
+|---------|------------------|
+| ClamAV definitions | Downloads malware definitions when you request an update. |
+| Password breach checks | Have I Been Pwned receives the first five characters of a SHA-1 password hash, not the password. |
+| Email breach checks | XposedOrNot receives the email address entered for the check. |
+| Network map | A geolocation lookup uses the IP address being mapped. |
+| Browser warnings | Google Safe Browsing checks the current page URL when enabled. |
+| Browser threat feed | The extension periodically downloads signed indicators from Soterios's feed, sourced from CERT Polska and URLhaus. |
+| AI Assistant | Connects to Ollama running locally on your PC. |
 
-**Privacy Mode** (Settings, with an independent toggle in the extension options page) disables every external lookup and history/data-sharing feature — breach/geo lookups, AI assistant context, traffic and scan history, auto reports — with a single toggle, and restores them when turned off. See [docs/wiki/Privacy-and-Security.md](docs/wiki/Privacy-and-Security.md) for the local-first model, external services, and data locations.
+**Privacy Mode** disables optional external lookups and selected history features. See the [Privacy and Security guide](https://github.com/chrisriv10/Soterios/wiki/Privacy-and-Security) for details and local data locations.
 
----
+## Open source and security
 
-## Security & Release Integrity
+Soterios is free under the [MIT License](LICENSE). Source code, release history, and security reporting instructions are public. Report vulnerabilities privately using the process in [SECURITY.md](SECURITY.md), not through public issues.
 
-Soterios is released under the [MIT License](LICENSE). Report vulnerabilities privately via [SECURITY.md](SECURITY.md) (GitHub private vulnerability reporting); do not file public issues for security bugs.
+Releases include SHA-256 checksums, a CycloneDX Node.js SBOM, Rust dependency metadata, and a checksummed browser extension package. The installer signing status is stated above and in each release.
 
-Published GitHub releases include verification artifacts generated by the release workflow (`.github/workflows/release.yml`): `SHA256SUMS.txt` for the installer, a CycloneDX Node SBOM (`soterios-node.cdx.json`), Rust dependency metadata (`soterios-rust-metadata.json`), and the versioned browser extension package with its checksum (`soterios-extension-<version>.zip` plus `.sha256`).
+## Development setup
 
-The current Windows installer is not Authenticode-signed. Published releases include SHA-256 checksums and dependency metadata so users can verify downloaded artifacts.
+### Requirements
 
----
-
-## Development Setup
-
-### Prerequisites
-
-- [Node.js](https://nodejs.org/) 26 or newer (required by the package engine; see `.nvmrc`)
+- [Node.js](https://nodejs.org/) 26 or newer
 - [Git](https://git-scm.com/)
-- Windows 10/11 (x64) for system-level features; the native helper needs the pinned Rust toolchain (`rust-toolchain.toml`, currently 1.85.1) for `npm run native:process`
+- Windows 10/11 x64 for system-level testing
+- Rust 1.85.1 for the native process inspector
 
-```bash
+Install the pinned Rust toolchain:
+
+```powershell
 rustup toolchain install 1.85.1-x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt
 ```
 
-### Clone & Run
+### Clone and run
 
-```bash
+```powershell
 git clone https://github.com/chrisriv10/Soterios.git
 cd Soterios
 npm install
 npm start
 ```
 
-`npm install` downloads the Windows ClamAV binaries into `assets/clamav/` (pinned release, SHA-256 verified). For day-to-day development, `npm run dev` opens the DevTools automatically.
+On Windows, `npm install` downloads the pinned ClamAV archive and verifies its SHA-256 checksum. Use `npm run dev` to open DevTools.
 
-### Build Installers
+### Build
 
-```bash
-# Windows (NSIS .exe)
+```powershell
 npm run dist:win
-```
-
-```bash
-# Chromium extension + native host
 npm run extension:build
 npm run extension:validate
 npm run extension:package
 npm run native-host:build
-npm run feed:verify          # verify the signed threat feed
-npm run native:process       # build the Rust process-inspector helper into build/native/
+npm run native:process
+npm run feed:verify
 ```
 
-Built artifacts are output to the `dist/` directory. The extension source lives in `browser-extension/src` and the threat feed is published on a schedule by the threat-feed workflow. See [docs/wiki/Development.md](docs/wiki/Development.md) for architecture and build details.
+Build output is written to `dist/`. See the [Development Guide](https://github.com/chrisriv10/Soterios/wiki/Development) for architecture and build details.
 
-### Environment Variables
+### Environment variables
 
 | Variable | Description |
 |----------|-------------|
-| `SOTERIOS_DISABLE_GPU=1` | Forces software rendering; use when GPU drivers cause rendering glitches or crashes. |
-| `SOTERIOS_USERDATA=<path>` | Overrides the user data directory (default `%APPDATA%\Soterios`). |
-| `SOTERIOS_LOG_FILE=1` or `SOTERIOS_LOG_FILE=<path>` | Enables file logging to the default location (`1`) or a custom path. |
-| `SOTERIOS_LOG_LEVEL=<level>` | Log verbosity (`debug`, `info`, `warn`, `error`; default `info`). |
+| `SOTERIOS_DISABLE_GPU=1` | Use software rendering if GPU drivers cause issues. |
+| `SOTERIOS_USERDATA=<path>` | Set a custom user data directory. |
+| `SOTERIOS_LOG_FILE=1` or `SOTERIOS_LOG_FILE=<path>` | Enable local file logging. |
+| `SOTERIOS_LOG_LEVEL=<level>` | Set log verbosity: `debug`, `info`, `warn`, or `error`. |
 
-Set variables before starting Soterios (`set SOTERIOS_DISABLE_GPU=1 && npm start` in Command Prompt, or `$env:SOTERIOS_DISABLE_GPU = "1"; npm start` in PowerShell).
+### Tests
 
-### Testing
-
-```bash
+```powershell
 npm test
 npm run smoke:integration
 npm run smoke:alerts
+npm run check:i18n
+npm run validate:i18n
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow, testing guidance, and security-reporting rules.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the complete development workflow and [Help & Feedback](https://chrisriv10.github.io/Soterios/feedback/) to report a problem or suggest an improvement.
 
----
-
-## Project Structure
+## Project structure
 
 ```text
-main.js Electron root entry point (delegates to src/main/main.js)
-src/preload/ contextBridge API exposed to the renderer
-src/main/ IPC handlers, ServiceRegistry, and app/service orchestration
-src/core/ database, event bus, tool registry, plugin loader
-src/security/ scanning, quarantine, audit, firewall, network, process, and realtime services
-src/tools/ built-in tool modules
-src/scripts/ safe script modules and registry (maintenance, cleanup, reports)
-src/ui/ shell, CSS, shared JS, and page modules
-native/ Rust process-inspector helper source
-browser-extension/ browser extension source (Manifest V3) and threat-feed client
-assets/ icons and ClamAV files (downloaded at install time, not committed)
-tools/ build and install helpers
-tests/ unit tests, smoke checks, and validation fixtures
-build/ installer resources
+src/main/              Electron main process and IPC
+src/preload/           Context bridge APIs
+src/core/              Database, event bus, and service registry
+src/security/          Scanning, audit, firewall, network, and process services
+src/tools/             Built-in tool modules
+src/scripts/           Maintenance and reporting scripts
+src/ui/                Renderer pages, styles, and shared code
+src/i18n/locales/      Application translations
+native/                Rust process inspector
+browser-extension/     Chromium extension and threat-feed client
+assets/                Application icons and bundled resources
+tests/                 Unit, integration, and validation tests
+tools/                 Build, packaging, and validation scripts
 ```
-
----
 
 ## Documentation
 
-- [SECURITY.md](SECURITY.md) — private vulnerability reporting
-- [CONTRIBUTING.md](CONTRIBUTING.md) — development workflow, testing, and standards
-- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — community standards
-- [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) — third-party licenses
-- [CHANGELOG.md](CHANGELOG.md) — release history
-- [docs/wiki/Home.md](docs/wiki/Home.md) and the [GitHub Wiki](https://github.com/chrisriv10/Soterios/wiki) — user and developer guides
-
----
-
-## Roadmap
-
-These areas are under consideration for future updates. There is no fixed release order, and scope may change based on feedback. Linked issues track active discussion.
-
-- Startup impact analysis ([#123](https://github.com/chrisriv10/Soterios/issues/123)) — investigation complete, see [design findings](docs/design/startup-impact.md)
-- Additional ideas: secure local credential vault, further cleanup and optimization tools, UI polish
-
-Longer-term ideas that would need significant architectural work:
-
-- Custom real-time protection
-- Proprietary scanning engine
-
----
+- [User and developer guides](https://github.com/chrisriv10/Soterios/wiki)
+- [Troubleshooting](https://github.com/chrisriv10/Soterios/wiki/Troubleshooting)
+- [Privacy and Security](https://github.com/chrisriv10/Soterios/wiki/Privacy-and-Security)
+- [Browser Extension](https://github.com/chrisriv10/Soterios/wiki/Browser-Extension)
+- [Security policy](SECURITY.md)
+- [Contributing](CONTRIBUTING.md)
+- [Code of Conduct](CODE_OF_CONDUCT.md)
+- [Third-party notices](THIRD_PARTY_NOTICES.md)
+- [Changelog](CHANGELOG.md)
 
 ## Contributing
 
-Soterios is actively developed. Contributions, bug reports, and testing help are welcome.
+Contributions, bug reports, and testing help are welcome. Before starting substantial work, comment on an issue and wait for maintainer assignment. Open focused pull requests, describe the change, and run relevant tests. See [CONTRIBUTING.md](CONTRIBUTING.md) for project standards.
 
-1. **Fork** the repository.
-2. **Create a branch** for your feature or fix: `git checkout -b feature/my-feature`.
-3. **Commit** your changes with clear messages.
-4. **Push** to your fork and open a **Pull Request**.
-
-Verify changes locally (`npm start`) and run `npm test` before submitting. Before starting substantial work, comment on the issue to have it assigned to you — see [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow, testing guidance, and security-reporting rules. Report security issues privately per [SECURITY.md](SECURITY.md), not via public issues.
-
-User and developer guides live in [`docs/wiki/`](docs/wiki/Home.md) and on the [GitHub Wiki](https://github.com/chrisriv10/Soterios/wiki).
-
----
-
-## Changelog
-
-See [CHANGELOG.md](CHANGELOG.md) for a full history of notable changes and release notes.
-
----
+Security issues should be reported privately through [SECURITY.md](SECURITY.md).
 
 ## License
 
