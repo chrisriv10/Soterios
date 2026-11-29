@@ -52,8 +52,6 @@ Compare the displayed SHA-256 value with the installer entry in `SHA256SUMS.txt`
 
 ## Screenshots
 
-These are screenshots of the application:
-
 <p align="center">
   <img src="assets/site/screenshots/maintenance.png" alt="Soterios Maintenance page showing system maintenance tools" width="900" />
 </p>
