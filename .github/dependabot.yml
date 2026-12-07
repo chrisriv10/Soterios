@@ -7,6 +7,12 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 3
+    # Routine major updates need an explicit migration review. Security updates are unaffected.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
     groups:
       npm-minor-and-patch:
         patterns:
@@ -16,11 +22,16 @@ updates:
           - "patch"
 
   # GitHub Actions used in .github/workflows/*.yml.
-  # Only minor and patch bumps are grouped; major bumps get their own PRs for manual review.
+  # Minor and patch bumps are grouped; routine major bumps are ignored.
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
     groups:
       github-actions:
         patterns:
@@ -35,6 +46,11 @@ updates:
     directory: "/native/process-inspector"
     schedule:
       interval: "weekly"
+    open-pull-requests-limit: 3
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
     groups:
       cargo-minor-and-patch:
         patterns:
