@@ -11,6 +11,7 @@ const {
   openWindowsUtility,
   spawnDetached
 } = require('../src/main/shellLaunchers');
+const credits = require('../src/ui/js/data/credits');
 
 function successfulSpawner(calls) {
   return (file, args, options) => {
@@ -137,5 +138,26 @@ describe('shell launchers', () => {
       error: 'handler unavailable'
     });
     assert.equal(opened.length, 7);
+  });
+
+  it('opens only the curated GitHub profiles and credit references', async () => {
+    const opened = [];
+    const shell = { openExternal: async (url) => opened.push(url) };
+    const destinations = [
+      credits.creator.profileUrl,
+      ...credits.contributors.flatMap((contributor) => contributor.usernames.map((username) => (
+        contributor.profileUrl || `https://github.com/${username}`
+      ))),
+      credits.contributorHistoryUrl,
+      credits.thirdPartyNoticesUrl,
+      credits.licenseUrl
+    ];
+
+    for (const url of destinations) assert.deepEqual(await openExternal(shell, url), { success: true });
+    assert.equal(opened.length, destinations.length);
+    assert.deepEqual(await openExternal(shell, 'https://github.com/unreviewed-account'), {
+      success: false,
+      error: 'Invalid URL.'
+    });
   });
 });
