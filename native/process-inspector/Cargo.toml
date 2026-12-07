@@ -9,7 +9,7 @@ description = "Local-only Windows process collector for Soterios"
 anyhow = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-windows = { version = "0.57", features = [
+windows = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Security",
   "Win32_System_Diagnostics_ToolHelp",
