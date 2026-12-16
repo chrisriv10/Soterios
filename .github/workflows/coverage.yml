@@ -20,7 +20,11 @@ jobs:
         with:
           node-version: 26
           cache: npm
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install 1.85.1-x86_64-pc-windows-msvc --profile minimal --component clippy,rustfmt
       - run: npm ci
+      - name: Run native checks
+        run: npm run native:check
       - name: Build native host test artifact
         run: npm run native-host:build
       - run: npm run test:coverage
