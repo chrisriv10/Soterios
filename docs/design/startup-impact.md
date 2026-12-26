@@ -133,6 +133,13 @@ Read-only probes on one development machine (no elevation, no mutations): `Win32
 
 Keep startup impact as **Unknown** (or omit any impact column): do not display Low/Medium/High. Do not invent thresholds. If Soterios ever shows per-entry timing, label it exactly for what it is (e.g. "first observed running at …", never "impact"). A separate opt-in diagnostic trace workflow may be proposed as future advanced functionality, never as silent background monitoring.
 
+## Relationship to Disable-Safety Guidance
+
+Soterios's **disable-safety badges** (`Safe`, `Caution — breaks specific feature`, `Core OS — protected` in `src/scripts/safeScripts/disableSafetyGuidance.js`) are deliberately **distinct** from startup-impact performance ratings:
+
+- **Disable-safety guidance** answers a static, local question: *"What feature or OS component may break if I disable this entry?"* It uses a deterministic offline rule table, defaults unknown third-party items conservatively to `Caution`, never hides flagged entries, and blocks disabling `Core OS — protected` entries in both the UI and main-process IPC.
+- **Startup impact** (boot/logon CPU, disk I/O, or critical-path delay) remains **omitted / Unknown** until an opt-in diagnostic trace workflow exists. Disable-safety badges must never be presented as boot-speed scores or malware verdicts.
+
 ## Future Implementation Path
 
 Only the opt-in WPR/ETW trace workflow is evidence-backed, and only as a future proposal: (1) user explicitly starts a diagnostic capture with a plain-language explanation; (2) reboot/logoff as required by the scenario; (3) trace analyzed locally after the fact; (4) per-process CPU/I/O mapped back to startup entries where unambiguous, Unknown elsewhere; (5) traces deleted or retained only with consent. Requires: elevation disclosure, ADK/WPA availability handling, multi-GB trace-size guards, local-only processing, cleanup guarantees, failure modes for unattributable entries. Privacy: traces embed paths, command lines, usernames, file and process activity — local-only by default, never uploaded, never telemetry. Security: no shell-constructed trace commands with user paths, safe ETL temp handling, no privileged tracing without explicit consent.

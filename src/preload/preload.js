@@ -56,6 +56,14 @@ contextBridge.exposeInMainWorld('soterios', {
     toggle: (item, enable) => ipcRenderer.invoke('startup:toggle', item, enable),
     listDisabled: () => ipcRenderer.invoke('startup:listDisabled')
   },
+  services: {
+    listDisabled: () => ipcRenderer.invoke('services:listDisabled'),
+    toggle: (service, enable) => ipcRenderer.invoke('services:toggle', service, enable)
+  },
+  tasks: {
+    listDisabled: () => ipcRenderer.invoke('tasks:listDisabled'),
+    toggle: (task, enable) => ipcRenderer.invoke('tasks:toggle', task, enable)
+  },
   vault: {
     list: () => ipcRenderer.invoke('vault:list'),
     stage: (items, options) => ipcRenderer.invoke('vault:stage', items, options),
@@ -147,7 +155,10 @@ contextBridge.exposeInMainWorld('soterios', {
   },
   ai: {
     status: () => ipcRenderer.invoke('ai:status'),
-    chat: (messages, model) => ipcRenderer.invoke('ai:chat', { messages, model }),
+    chat: (messages, model, options) => ipcRenderer.invoke(
+      'ai:chat',
+      options && options.focusItem ? { messages, model, focusItem: options.focusItem } : { messages, model }
+    ),
     cancel: (requestId) => ipcRenderer.invoke('ai:chat:cancel', requestId),
     getConfig: () => ipcRenderer.invoke('ai:config:get'),
     setConfig: (config) => ipcRenderer.invoke('ai:config:set', config),

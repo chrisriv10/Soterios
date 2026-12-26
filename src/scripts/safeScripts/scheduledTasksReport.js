@@ -2,6 +2,7 @@
 
 const { execFile } = require('child_process');
 const path = require('path');
+const { classifyTask } = require('./disableSafetyGuidance');
 
 function runPowerShell(script) {
   return new Promise((resolve, reject) => {
@@ -179,7 +180,7 @@ $out | ConvertTo-Json -Depth 8 -Compress
       && (/microsoft/i.test(publisher) || actions.every((action) => !action.execute || /^(C:\\Windows|%SystemRoot%)/i.test(action.execute)))
       && !taskRisk;
     onProgress?.({ phase: 'analyzing', label: 'Analyzing scheduled task actions', pct: 75 + Math.round(((index + 1) / Math.max(rows.length, 1)) * 24), count: index + 1, total: rows.length, cancelable: true });
-    return {
+    const taskObj = {
       id: `${taskPath}${task.TaskName}`,
       name: friendlyTaskName({ ...task, ProductName: productName }),
       rawName: task.TaskName,
@@ -204,6 +205,8 @@ $out | ConvertTo-Json -Depth 8 -Compress
       flagReason: taskRisk?.reason || null,
       fileLocation: actions.find((action) => action.execute)?.execute ? path.dirname(actions.find((action) => action.execute).execute) : null
     };
+    taskObj.safetyGuidance = classifyTask(taskObj);
+    return taskObj;
   });
   onProgress?.({ phase: 'complete', label: 'Scheduled task report ready', pct: 100, count: tasks.length, total: tasks.length, cancelable: false });
   return {

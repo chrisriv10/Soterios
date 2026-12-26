@@ -11,7 +11,7 @@ const {
   streamChat,
 } = require('./ollamaClient');
 const { buildSystemPrompt } = require('../aiGuidelines');
-const { buildContextSnapshot } = require('../aiContext');
+const { buildContextSnapshot, sanitizeExplainItem } = require('../aiContext');
 const { ActionMarkerStream, executeAction, extractActionMarkers } = require('../aiActions');
 
 const HOST_SETTING_KEY = 'ai.ollama.host';
@@ -91,7 +91,8 @@ function register(mainWindow, { db, toolRegistry, firewallManager, processInspec
 
     sendChunk(event, { requestId, type: 'start' });
 
-    const snapshot = await buildContextSnapshot({ db, toolRegistry, firewallManager, processInspector });
+    const focusItem = sanitizeExplainItem(request && request.focusItem);
+    const snapshot = await buildContextSnapshot({ db, toolRegistry, firewallManager, processInspector }, { focusItem });
     const systemPrompt = buildSystemPrompt(snapshot);
 
     const markerStream = new ActionMarkerStream();
@@ -100,6 +101,7 @@ function register(mainWindow, { db, toolRegistry, firewallManager, processInspec
       db,
       toolRegistry,
       scanEngine,
+      focusItem,
       onUpdate: (_actionCtx, payload) => {
         sendChunk(event, { requestId, type: 'action-update', action: { ...payload } });
       },

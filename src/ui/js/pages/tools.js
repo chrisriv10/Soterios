@@ -47,7 +47,11 @@
     _duplicateExpanded: new Set(),
     _selectedLeftovers: new Set(),
     _taskShowMicrosoft: false,
+    _serviceHideMicrosoft: true,
     _serviceRiskFilter: 'all',
+    _aiExplain: null,
+    _aiExplainUnsub: null,
+    _expandedItemKey: null,
     _softwareSearch: '',
     _leftoverAppName: '',
     _notice: null,
@@ -205,9 +209,31 @@
         );
       }
       if (toolId === 'list-startup-items' && this._results[toolId]?.items) {
-        const disabled = await window.soterios.startup.listDisabled().catch(() => []);
+        const disabled = await window.soterios?.startup?.listDisabled?.().catch(() => []) || [];
         this._results[toolId].items = [...this._results[toolId].items, ...disabled];
         this._results[toolId].itemCount = this._results[toolId].items.length;
+      }
+      if (toolId === 'windows-services-report' && this._results[toolId]?.services) {
+        const disabled = await window.soterios?.services?.listDisabled?.().catch(() => []) || [];
+        if (disabled.length) {
+          const existing = new Set(this._results[toolId].services.map((service) => String(service.name || '').toLowerCase()));
+          const merged = [...this._results[toolId].services];
+          for (const entry of disabled) {
+            if (!existing.has(String(entry.name || '').toLowerCase())) merged.push(entry);
+          }
+          this._results[toolId].services = merged;
+          this._results[toolId].serviceCount = merged.length;
+        }
+      }
+      if (toolId === 'scheduled-tasks-report' && this._results[toolId]?.tasks) {
+        const disabled = await window.soterios?.tasks?.listDisabled?.().catch(() => []) || [];
+        if (disabled.length) {
+          const byId = new Map(disabled.map((entry) => [entry.id, entry]));
+          this._results[toolId].tasks = this._results[toolId].tasks.map((task) => {
+            const match = byId.get(task.id);
+            return match ? { ...task, managedDisabled: true, vaultId: match.vaultId, enabled: false } : task;
+          });
+        }
       }
       if (toolId === 'duplicate-finder') {
         const groups = this._results[toolId]?.duplicateGroups || [];
@@ -215,6 +241,12 @@
           if (!this._duplicateKeep.has(group.id)) this._duplicateKeep.set(group.id, group.files[0]?.path);
         }
       }
+    },
+
+    destroy() {
+      this._expandedItemKey = null;
+      this._closeAiExplain({ rerender: false });
+      this._container = null;
     },
 
     async _loadServiceState(toolId) {
@@ -520,6 +552,7 @@
       const run = this._runs[toolId]
         || (this._progress[toolId]?.status === 'running' ? this._progress[toolId] : null);
       const result = this._results[toolId];
+      const inlineRunAction = !run && tool.id === 'list-startup-items';
       return `<div class="maintenance-workspace">
         <div class="maintenance-workspace-nav">
           <button type="button" class="btn btn-sm btn-ghost" data-action="back-hub">All tools</button>
@@ -527,10 +560,13 @@
         <header class="maintenance-workspace-header">
           <span class="maintenance-workspace-icon">${this.icon(tool.icon)}</span>
           <div class="maintenance-workspace-title"><h2>${this.e(text.name)}</h2><p>${this.e(text.description)}</p></div>
-          ${tool.id === 'maintenance-safety-vault' ? '' : this._impactPill(tool.impact)}
+          <div class="maintenance-workspace-actions">
+            ${tool.id === 'maintenance-safety-vault' ? '' : this._impactPill(tool.impact)}
+            ${inlineRunAction ? `<button type="button" class="btn btn-sm btn-primary" data-action="run-tool">${this.e(tool.impact === 'low' ? 'Run check' : 'Run analysis')}</button>` : ''}
+          </div>
         </header>
         ${this._notice ? `<div class="maintenance-notice ${this.e(this._notice.type || 'info')}" role="status">${this.e(this._notice.message)}</div>` : ''}
-        ${this._renderControls(tool, run)}
+        ${inlineRunAction ? '' : this._renderControls(tool, run)}
         ${run ? this._renderProgress(run) : ''}
         <section class="maintenance-results" aria-label="Tool results">
           ${result ? this._renderResult(toolId, result) : this._renderNoResult(tool, run)}
@@ -570,7 +606,7 @@
         case 'scheduled-tasks-report':
           return `<div class="maintenance-controls"><label class="check-label"><input type="checkbox" id="showMicrosoftTasks" ${this._taskShowMicrosoft ? 'checked' : ''}> Show trusted Microsoft tasks</label>${runButton('Analyze scheduled tasks')}<button type="button" class="btn btn-ghost" data-action="open-utility" data-utility="tasks">Open Task Scheduler</button></div>`;
         case 'windows-services-report':
-          return `<div class="maintenance-controls"><label>Show <select id="serviceRiskFilter"><option value="all">All services</option><option value="flagged" ${this._serviceRiskFilter === 'flagged' ? 'selected' : ''}>Flagged only</option></select></label>${runButton('Analyze services')}<button type="button" class="btn btn-ghost" data-action="open-utility" data-utility="services">Open Services</button></div>`;
+          return `<div class="maintenance-controls"><label class="check-label"><input type="checkbox" id="hideMicrosoftServices" ${this._serviceHideMicrosoft ? 'checked' : ''}> ${this.e(this.t('tools.services.hideMicrosoft', 'Hide Microsoft System Services'))}</label><label>Show <select id="serviceRiskFilter"><option value="all">All services</option><option value="flagged" ${this._serviceRiskFilter === 'flagged' ? 'selected' : ''}>Flagged only</option></select></label>${runButton('Analyze services')}<button type="button" class="btn btn-ghost" data-action="open-utility" data-utility="services">Open Services</button></div>`;
         case 'uninstaller-report':
           return `<div class="maintenance-controls maintenance-controls-wrap"><label>Search <input id="softwareSearch" type="search" value="${this.e(this._softwareSearch)}" placeholder="Name or publisher"></label>${runButton('Refresh installed apps')}<button type="button" class="btn btn-ghost" data-action="open-apps-settings">Windows Apps settings</button><div class="maintenance-leftover-controls"><label>Recently uninstalled app <input id="leftoverAppName" type="text" value="${this.e(this._leftoverAppName)}" placeholder="Application name"></label><button type="button" class="btn btn-ghost" data-action="scan-leftovers">Scan leftovers</button></div></div>`;
         case 'windows-debloat':
@@ -664,18 +700,345 @@
       }).join('')}</div>` : '<div class="maintenance-empty"><h3>No user-facing volumes found</h3></div>';
     },
 
+    _safetyGuidance(item, kind) {
+      if (item && item.safetyGuidance && typeof item.safetyGuidance === 'object') {
+        const tier = ['safe', 'caution', 'protected'].includes(item.safetyGuidance.tier)
+          ? item.safetyGuidance.tier
+          : 'caution';
+        return {
+          ...item.safetyGuidance,
+          tier,
+          canDisable: tier !== 'protected'
+        };
+      }
+      const keyBase = `tools.guidance.${kind}.generic`;
+      return {
+        tier: 'caution',
+        ruleId: `${kind}:generic`,
+        summaryKey: `${keyBase}.summary`,
+        breaksKey: `${keyBase}.breaks`,
+        defaultSummary: '',
+        defaultBreaks: '',
+        isMicrosoftSystem: false,
+        canDisable: true,
+        confidence: 'heuristic'
+      };
+    },
+
+    _safetyTierLabel(tier) {
+      if (tier === 'safe') return this.t('tools.safety.tier.safe', 'Safe');
+      if (tier === 'protected') return this.t('tools.safety.tier.protected', 'Core OS — protected');
+      return this.t('tools.safety.tier.caution', 'Caution — breaks specific feature');
+    },
+
+    _safetyTierShortLabel(tier) {
+      const full = String(this._safetyTierLabel(tier) || '');
+      const compact = full.split(/\s*[—–]\s*/)[0].trim();
+      return compact || full;
+    },
+
+    _safetyBadge(guidance) {
+      const tier = guidance?.tier || 'caution';
+      const tone = tier === 'safe' ? 'low' : (tier === 'protected' ? 'critical' : 'medium');
+      const fullLabel = this._safetyTierLabel(tier);
+      const shortLabel = this._safetyTierShortLabel(tier);
+      return `<span class="tag-pill tag-${tone} safety-badge safety-badge-${this.e(tier)}" title="${this.e(fullLabel)}" aria-label="${this.e(fullLabel)}">${this.e(shortLabel)}</span>`;
+    },
+
+    _renderItemDetailDrawer(kind, item) {
+      const key = this._aiDrawerKey(kind, item.id);
+      const guidance = this._safetyGuidance(item, kind);
+      const summary = this.t(guidance.summaryKey, guidance.defaultSummary || '');
+      const breaks = this.t(guidance.breaksKey, guidance.defaultBreaks || this.t('tools.safety.unknownBreaks', 'Dependent features may stop working until restored.'));
+      const fullCommand = kind === 'service' ? (item.pathName || item.executablePath || '') : (item.command || '');
+      const secondaryMeta = kind === 'service'
+        ? [item.name ? ['Service', item.name] : null, item.executablePath && item.executablePath !== fullCommand ? ['Path', item.executablePath] : null, item.flagReason ? ['Risk', item.flagReason] : null]
+        : [item.location ? ['Location', item.location] : null, item.name ? ['Entry', item.name] : null, item.riskReason ? ['Risk', item.riskReason] : null];
+      const metaRows = secondaryMeta.filter(Boolean).map(([label, value]) => `<div class="item-detail-meta"><strong>${this.e(label)}:</strong> <span>${this.e(value)}</span></div>`).join('');
+      const aiActive = this._aiExplain && this._aiExplain.key === key;
+      const aiLabel = this.t('tools.aiExplain.button', 'Explain with local AI');
+      return `<div class="item-detail-drawer" data-detail-drawer="${this.e(key)}">
+        <div class="item-detail-summary">
+          <div class="item-detail-head">
+            ${this._safetyBadge(guidance)}
+            <span class="tag-pill tag-none">${this.e(this.t('tools.safety.offlineLabel', 'Offline rule-based'))}</span>
+            ${item.risk && item.risk !== 'low' ? `<span class="tag-pill tag-${this.e(item.risk)}">${this.e(item.risk)}</span>` : ''}
+          </div>
+          ${summary ? `<p class="item-detail-text">${this.e(summary)}</p>` : ''}
+          ${breaks ? `<p class="item-detail-text"><strong>${this.e(this.t('tools.safety.breaksLabel', 'If disabled:'))}</strong> ${this.e(breaks)}</p>` : ''}
+          ${fullCommand ? `<div class="item-detail-meta"><strong>${this.e(kind === 'service' ? 'Command' : 'Command')}:</strong> <code>${this.e(fullCommand)}</code></div>` : ''}
+          ${metaRows}
+        </div>
+        <div class="item-detail-actions">
+          ${aiActive ? '' : `<button type="button" class="btn btn-xs btn-ghost" data-action="explain-ai" data-kind="${this.e(kind)}" data-item-id="${this.e(item.id)}">${this.e(aiLabel)}</button>`}
+          ${kind === 'service' && item.executablePath ? `<button type="button" class="btn btn-xs btn-ghost" data-action="reveal" data-path="${this.e(item.executablePath)}">File</button>` : ''}
+        </div>
+        ${aiActive ? this._renderAiExplainDrawer(kind, item, { hideOfflineSummary: true }) : ''}
+      </div>`;
+    },
+
+    _renderSafetyGuidance(item, kind) {
+      const guidance = this._safetyGuidance(item, kind);
+      const summary = this.t(guidance.summaryKey, guidance.defaultSummary || '');
+      const breaks = this.t(guidance.breaksKey, guidance.defaultBreaks || this.t('tools.safety.unknownBreaks', 'Dependent features may stop working until restored.'));
+      return `<div class="safety-guidance-cell">${this._safetyBadge(guidance)}${summary ? `<small class="safety-summary">${this.e(summary)}</small>` : ''}${breaks ? `<small class="safety-breaks"><strong>${this.e(this.t('tools.safety.breaksLabel', 'If disabled:'))}</strong> ${this.e(breaks)}</small>` : ''}</div>`;
+    },
+
+    _aiDrawerKey(kind, itemId) {
+      return `${kind}:${String(itemId || '')}`;
+    },
+
+    _renderAiExplainDrawer(kind, item, options = {}) {
+      const active = this._aiExplain;
+      if (!active || active.key !== this._aiDrawerKey(kind, item.id)) return '';
+      const hideOfflineSummary = options.hideOfflineSummary === true;
+      const guidance = this._safetyGuidance(item, kind);
+      const summary = this.t(guidance.summaryKey, guidance.defaultSummary || '');
+      const breaks = this.t(guidance.breaksKey, guidance.defaultBreaks || '');
+      let statusHtml = '';
+      if (active.state === 'checking') {
+        statusHtml = `<span class="spinner" style="width:12px;height:12px;"></span> ${this.e(this.t('ai.checking', 'Checking for Ollama…'))}`;
+      } else if (active.state === 'streaming') {
+        statusHtml = `<span class="spinner" style="width:12px;height:12px;"></span> ${this.e(this.t('ai.thinking', 'Thinking…'))}`;
+      } else if (active.state === 'disabled') {
+        statusHtml = this.e(this.t('tools.aiExplain.disabledInSettings', 'Local AI assistant is turned off in Settings.'));
+      } else if (active.state === 'offline') {
+        statusHtml = `<strong>${this.e(this.t('ai.offline', 'Unable to connect to Ollama'))}</strong> — ${this.e(this.t('ai.offlineHint', 'Make sure Ollama is running, then select Refresh.'))} ${this.e(this.t('tools.aiExplain.openAiPageHint', 'Configure Ollama in the AI Assistant page.'))}`;
+      } else if (active.state === 'no-models') {
+        statusHtml = this.e(this.t('ai.noModelsHint', 'Ollama is running, but no models are installed.'));
+      } else if (active.state === 'cancelled') {
+        statusHtml = this.e(this.t('ai.cancelled', 'Stopped'));
+      } else if (active.state === 'error') {
+        statusHtml = this.e(active.error || this.t('ai.error', 'Could not connect to Ollama.'));
+      } else if (active.state === 'done') {
+        statusHtml = this.e(active.model || '');
+      }
+      return `<div class="ai-explain-drawer" data-ai-drawer="${this.e(active.key)}">
+        <div class="ai-explain-header">
+          <strong>${this.e(this.t('tools.aiExplain.title', 'Explanation'))}</strong>
+          <div class="ai-explain-actions">
+            ${active.state === 'streaming'
+              ? `<button type="button" class="btn btn-xs btn-danger" data-action="stop-ai-explain">${this.e(this.t('tools.aiExplain.stop', 'Stop'))}</button>`
+              : `<button type="button" class="btn btn-xs btn-primary" data-action="ask-ai-explain">${this.e(this.t('tools.aiExplain.ask', 'Ask local AI'))}</button>`}
+            <button type="button" class="btn btn-xs btn-ghost" data-action="close-ai-explain">${this.e(this.t('tools.aiExplain.close', 'Close'))}</button>
+          </div>
+        </div>
+        <div class="ai-explain-offline">
+          ${hideOfflineSummary ? '' : `<span class="tag-pill tag-none">${this.e(this.t('tools.safety.offlineLabel', 'Offline rule-based'))}</span><span>${this.e(summary)}${breaks ? ` ${this.e(this.t('tools.safety.breaksLabel', 'If disabled:'))} ${this.e(breaks)}` : ''}</span>`}
+          <small>${this.e(this.t('tools.aiExplain.offlineFirstNote', 'Local AI runs only when requested and sends this item’s metadata to your local Ollama instance.'))}</small>
+        </div>
+        <div class="ai-explain-status" id="aiExplainStatus">${statusHtml}</div>
+        <div class="ai-explain-output" id="aiExplainOutput" ${active.text ? '' : 'hidden'}>${this.e(active.text || '')}</div>
+      </div>`;
+    },
+
+    _paintAiExplainLive() {
+      const root = this._container?.querySelector('.ai-explain-drawer');
+      if (!root || !this._aiExplain) {
+        this._renderView();
+        return;
+      }
+      const active = this._aiExplain;
+      const statusEl = root.querySelector('#aiExplainStatus');
+      const outputEl = root.querySelector('#aiExplainOutput');
+      if (statusEl) {
+        let msg = '';
+        if (active.state === 'checking') msg = this.t('ai.checking', 'Checking for Ollama…');
+        else if (active.state === 'streaming') msg = this.t('ai.thinking', 'Thinking…');
+        else if (active.state === 'disabled') msg = this.t('tools.aiExplain.disabledInSettings', 'Local AI assistant is turned off in Settings.');
+        else if (active.state === 'offline') msg = `${this.t('ai.offline', 'Unable to connect to Ollama')} — ${this.t('ai.offlineHint', 'Make sure Ollama is running, then select Refresh.')} ${this.t('tools.aiExplain.openAiPageHint', 'Configure Ollama in the AI Assistant page.')}`;
+        else if (active.state === 'no-models') msg = this.t('ai.noModelsHint', 'Ollama is running, but no models are installed.');
+        else if (active.state === 'cancelled') msg = this.t('ai.cancelled', 'Stopped');
+        else if (active.state === 'error') msg = active.error || this.t('ai.error', 'Could not connect to Ollama.');
+        else if (active.state === 'done') msg = active.model || '';
+        statusEl.textContent = msg;
+      }
+      if (outputEl) {
+        outputEl.textContent = active.text || '';
+        outputEl.hidden = !active.text;
+      }
+      const actionWrap = root.querySelector('.ai-explain-actions');
+      if (actionWrap) {
+        const streaming = active.state === 'streaming';
+        actionWrap.innerHTML = `${streaming
+          ? `<button type="button" class="btn btn-xs btn-danger" data-action="stop-ai-explain">${this.e(this.t('tools.aiExplain.stop', 'Stop'))}</button>`
+          : `<button type="button" class="btn btn-xs btn-primary" data-action="ask-ai-explain">${this.e(this.t('tools.aiExplain.ask', 'Ask local AI'))}</button>`}
+          <button type="button" class="btn btn-xs btn-ghost" data-action="close-ai-explain">${this.e(this.t('tools.aiExplain.close', 'Close'))}</button>`;
+      }
+    },
+
+    _findExplainItem(kind, itemId) {
+      if (kind === 'startup') return this._results['list-startup-items']?.items?.find((entry) => entry.id === itemId) || null;
+      if (kind === 'service') return this._results['windows-services-report']?.services?.find((entry) => entry.id === itemId || entry.name === itemId) || null;
+      if (kind === 'task') return this._results['scheduled-tasks-report']?.tasks?.find((entry) => entry.id === itemId) || null;
+      return null;
+    },
+
+    _closeAiExplain({ rerender = true } = {}) {
+      if (this._aiExplain?.requestId) {
+        try { window.soterios?.ai?.cancel?.(this._aiExplain.requestId); } catch (_) {}
+      }
+      if (this._aiExplainUnsub) {
+        try { this._aiExplainUnsub(); } catch (_) {}
+        this._aiExplainUnsub = null;
+      }
+      this._aiExplain = null;
+      if (rerender && this._container) this._renderView();
+    },
+
+    async _openAiExplain(kind, itemId) {
+      const key = this._aiDrawerKey(kind, itemId);
+      if (this._aiExplain && this._aiExplain.key === key) {
+        this._closeAiExplain({ rerender: true });
+        return;
+      }
+      const item = this._findExplainItem(kind, itemId);
+      if (!item) return;
+      this._closeAiExplain({ rerender: false });
+      this._expandedItemKey = key;
+      this._aiExplain = {
+        key, kind, item, state: 'checking', text: '', error: '', requestId: null, model: ''
+      };
+      this._renderView();
+      await this._runAiExplain();
+    },
+
+    async _runAiExplain() {
+      const active = this._aiExplain;
+      if (!active) return;
+      if (active.requestId) {
+        try { window.soterios?.ai?.cancel?.(active.requestId); } catch (_) {}
+        active.requestId = null;
+      }
+      active.state = 'checking';
+      active.text = '';
+      active.error = '';
+      this._paintAiExplainLive();
+
+      try {
+        const enabled = await window.api?.invoke?.('db:getSetting', 'feature.aiAssistant', true);
+        if (enabled === false) {
+          if (this._aiExplain !== active) return;
+          active.state = 'disabled';
+          this._paintAiExplainLive();
+          return;
+        }
+        const config = await Promise.resolve(window.soterios?.ai?.getConfig?.()).catch(() => ({ model: '' })) || { model: '' };
+        const status = await Promise.resolve(window.soterios?.ai?.status?.()).catch(() => ({ ok: false })) || { ok: false };
+        if (this._aiExplain !== active) return;
+        if (!status.ok) {
+          active.state = 'offline';
+          this._paintAiExplainLive();
+          return;
+        }
+        const models = Array.isArray(status.models) ? status.models : [];
+        const model = config.model || (models[0] && models[0].name) || '';
+        if (!model) {
+          active.state = 'no-models';
+          this._paintAiExplainLive();
+          return;
+        }
+        active.model = model;
+        active.state = 'streaming';
+        this._paintAiExplainLive();
+
+        if (this._aiExplainUnsub) {
+          try { this._aiExplainUnsub(); } catch (_) {}
+        }
+        this._aiExplainUnsub = window.soterios.ai.onChunk((payload) => {
+          if (!this._aiExplain || this._aiExplain !== active) return;
+          if (!payload || payload.requestId !== active.requestId) return;
+          if (payload.type === 'delta') {
+            active.text += payload.delta || '';
+            this._paintAiExplainLive();
+          } else if (payload.type === 'done') {
+            active.requestId = null;
+            active.state = 'done';
+            this._paintAiExplainLive();
+          } else if (payload.type === 'error') {
+            active.requestId = null;
+            active.state = payload.error === 'cancelled' ? 'cancelled' : 'error';
+            active.error = payload.error === 'cancelled' ? '' : (payload.error || '');
+            this._paintAiExplainLive();
+          }
+        });
+
+        const item = active.item;
+        const guidance = this._safetyGuidance(item, active.kind);
+        const focusItem = {
+          kind: active.kind,
+          name: item.rawName || item.name || '',
+          displayName: item.displayName || item.friendlyName || item.name || '',
+          publisher: item.publisher || '',
+          signature: item.signature || '',
+          state: item.state || '',
+          startType: item.startType || '',
+          scope: item.scope || '',
+          path: item.executablePath || item.exePath || item.path || item.location || '',
+          command: item.command || item.pathName || '',
+          description: item.description || '',
+          risk: item.risk || '',
+          flagged: !!item.flagged,
+          flagReason: item.flagReason || item.riskReason || '',
+          safetyGuidance: {
+            tier: guidance.tier,
+            ruleId: guidance.ruleId,
+            defaultSummary: guidance.defaultSummary,
+            defaultBreaks: guidance.defaultBreaks
+          }
+        };
+        const prompt = `Explain this Windows ${active.kind} item ("${focusItem.displayName}") concisely in under 120 words: what it does, whether it is normally safe to disable, and what specific feature stops working if disabled. Do not claim it is malware or safe solely from the metadata. Do not emit any action markers.`;
+        const res = await window.soterios.ai.chat([{ role: 'user', content: prompt }], model, { focusItem });
+        if (this._aiExplain !== active) {
+          if (res?.requestId) try { window.soterios.ai.cancel(res.requestId); } catch (_) {}
+          return;
+        }
+        active.requestId = res.requestId;
+      } catch (err) {
+        if (this._aiExplain !== active) return;
+        active.requestId = null;
+        active.state = 'error';
+        active.error = err?.message || String(err);
+        this._paintAiExplainLive();
+      }
+    },
+
     _renderServices(result) {
       const all = result.services || [];
-      const services = this._serviceRiskFilter === 'flagged' ? all.filter((service) => service.flagged) : all;
-      return `${this._summaryTiles([['Services reviewed', result.serviceCount || all.length], ['Auto-start', result.autoStartCount || 0], ['Flagged', result.flaggedCount || 0, result.flaggedCount ? 'warn' : 'ok']])}
-        ${services.length ? `<div class="maintenance-table-wrap"><table class="maintenance-table"><thead><tr><th>Service</th><th>Publisher</th><th>State / start</th><th>Account</th><th>Risk</th><th></th></tr></thead><tbody>${services.map((service) => `<tr><td><strong>${this.e(service.displayName)}</strong><small>${this.e(service.name)}</small><small class="path-cell" title="${this.e(service.pathName)}">${this.e(service.executablePath || service.pathName)}</small></td><td>${this.e(service.publisher || 'Unknown')}<small>${this.e(service.signature || 'Unknown signature')}</small></td><td>${this.e(service.state)}<small>${this.e(service.startType)}</small></td><td>${this.e(service.account)}</td><td><span class="tag-pill tag-${this.e(service.risk)}">${this.e(service.risk)}</span><small>${this.e(service.flagReason || 'No specific risk signal.')}</small></td><td>${service.executablePath ? `<button class="btn btn-xs btn-ghost" data-action="reveal" data-path="${this.e(service.executablePath)}">File</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : '<div class="maintenance-empty"><h3>No services match this filter</h3></div>'}`;
+      const microsoftCount = all.filter((service) => service.isMicrosoftSystem).length;
+      const hiddenCount = this._serviceHideMicrosoft ? microsoftCount : 0;
+      const visibleBase = this._serviceHideMicrosoft ? all.filter((service) => !service.isMicrosoftSystem) : all;
+      const services = this._serviceRiskFilter === 'flagged' ? visibleBase.filter((service) => service.flagged) : visibleBase;
+      const aiLabel = this.t('tools.aiExplain.button', 'Explain with local AI');
+      return `${this._summaryTiles([
+        ['Services reviewed', result.serviceCount || all.length],
+        [this.t('tools.services.hiddenMicrosoft', 'Hidden Microsoft services'), hiddenCount],
+        ['Auto-start', result.autoStartCount || 0],
+        ['Flagged', result.flaggedCount || 0, result.flaggedCount ? 'warn' : 'ok']
+      ])}
+        ${services.length ? `<div class="maintenance-table-wrap"><table class="maintenance-table maintenance-table-compact maintenance-table-services"><colgroup><col style="width:38%"><col style="width:18%"><col style="width:12%"><col style="width:12%"><col style="width:20%"></colgroup><thead><tr><th>Service</th><th>Publisher</th><th>State</th><th>${this.e(this.t('tools.safety.colSafety', 'Safety to disable'))}</th><th></th></tr></thead><tbody>${services.map((service) => {
+          const guidance = this._safetyGuidance(service, 'service');
+          const key = this._aiDrawerKey('service', service.id);
+          const expanded = this._expandedItemKey === key || this._aiExplain?.key === key;
+          const isDisabled = !!service.managedDisabled || service.startType === 'Disabled';
+          const canToggle = isDisabled ? !!service.vaultId || !!service.managedDisabled : guidance.canDisable;
+          const subLine = [service.name, service.executablePath || service.pathName].filter(Boolean).join(' · ');
+          const riskPill = service.risk && service.risk !== 'low' ? ` <span class="tag-pill tag-${this.e(service.risk)} compact-risk-pill">${this.e(service.risk)}</span>` : '';
+          return `<tr class="compact-row ${expanded ? 'is-expanded' : ''}"><td class="primary-cell"><strong class="cell-truncate" title="${this.e(service.displayName)}">${this.e(service.displayName)}</strong><small class="cell-truncate" title="${this.e(`${service.name} — ${service.pathName || service.executablePath || ''}`)}">${this.e(subLine)}</small></td><td><span class="cell-truncate" title="${this.e(service.publisher || 'Unknown')}">${this.e(service.publisher || 'Unknown')}</span><small class="cell-truncate" title="${this.e(service.signature || 'Unknown signature')}">${this.e(service.signature || 'Unknown signature')}</small></td><td><span class="cell-truncate">${this.e(service.state)}</span><small class="cell-truncate">${this.e(service.startType)}</small></td><td class="safety-col-cell">${this._safetyBadge(guidance)}${riskPill}</td><td class="button-cell button-cell-compact"><button type="button" class="btn btn-xs ${isDisabled ? 'btn-primary' : 'btn-ghost'}" data-action="toggle-service" data-service-id="${this.e(service.id)}" data-enable="${isDisabled}" ${canToggle ? '' : `disabled title="${this.e(this.t('tools.safety.protectedHint', 'Core OS and security entries are protected and cannot be disabled.'))}"`}>${this.e(isDisabled ? this.t('tools.safety.restore', 'Restore') : this.t('tools.safety.disable', 'Disable'))}</button><button type="button" class="btn btn-xs btn-ghost row-expand-btn ${expanded ? 'expanded' : ''}" data-action="toggle-item-details" data-kind="service" data-item-id="${this.e(service.id)}" aria-expanded="${expanded}" aria-label="${this.e(aiLabel)}" title="${this.e(aiLabel)}">${this.icon('chevron-right')}</button></td></tr>${expanded ? `<tr class="ai-explain-row"><td colspan="5">${this._renderItemDetailDrawer('service', service)}</td></tr>` : ''}`;
+        }).join('')}</tbody></table></div>` : `<div class="maintenance-empty"><h3>${this.e(this.t('tools.services.noVisible', 'No services match this filter'))}</h3><p>${this.e(this.t('tools.services.noVisibleHint', 'Turn off “Hide Microsoft System Services” or switch the filter to view all services.'))}</p></div>`}`;
     },
 
     _renderTasks(result) {
       const all = result.tasks || [];
       const tasks = this._taskShowMicrosoft ? all : all.filter((task) => !task.trustedMicrosoft);
       return `${this._summaryTiles([['Tasks reviewed', result.taskCount || all.length], ['Hidden trusted Microsoft', this._taskShowMicrosoft ? 0 : (result.trustedMicrosoftCount || 0)], ['Flagged', result.flaggedCount || 0, result.flaggedCount ? 'warn' : 'ok']])}
-        ${tasks.length ? `<div class="maintenance-detail-list">${tasks.map((task) => `<details class="maintenance-detail-row ${task.flagged ? 'flagged' : ''}"><summary><span><strong>${this.e(task.name)}</strong><small>${this.e(task.description || task.purpose || 'Scheduled task')}</small></span><span class="maintenance-task-meta">${this.e(task.state)} · ${this.e(task.risk)}</span></summary><div class="maintenance-detail-grid"><dl><dt>Raw task name</dt><dd>${this.e(task.rawName)}</dd><dt>Task path</dt><dd>${this.e(task.path)}</dd><dt>Publisher</dt><dd>${this.e(task.publisher || 'Unknown')}</dd><dt>Author</dt><dd>${this.e(task.author || 'Unknown')}</dd><dt>Privilege</dt><dd>${this.e(task.runLevel || 'Unknown')}</dd><dt>Last / next run</dt><dd>${this.e(task.lastRunTime || 'Never')} / ${this.e(task.nextRunTime || 'Not scheduled')}</dd><dt>Last result</dt><dd>${this.e(task.lastResult)}</dd><dt>Risk reason</dt><dd>${this.e(task.flagReason || 'No high-confidence risk signal.')}</dd></dl><div><h4>Actions</h4>${(task.actions || []).map((action) => `<div class="action-detail"><strong>${this.e(action.type)}</strong><span class="path-cell" title="${this.e(action.execute || action.classId)}">${this.e(action.execute || action.classId || 'No executable or COM class reported')}</span><small>${this.e(action.arguments || action.data || '')}</small><small>${this.e(action.publisher || '')} · ${this.e(action.signature || 'Unknown signature')}</small>${action.execute ? `<button class="btn btn-xs btn-ghost" data-action="reveal" data-path="${this.e(action.execute)}">File location</button>` : ''}</div>`).join('') || '<p>No task actions were returned.</p>'}<h4>Triggers</h4>${(task.triggers || []).map((trigger) => `<p>${this.e(trigger.Type || trigger.type)} · ${this.e(trigger.StartBoundary || trigger.startBoundary || 'No start time')}</p>`).join('') || '<p>No triggers reported.</p>'}</div></div></details>`).join('')}</div>` : '<div class="maintenance-empty"><h3>No non-Microsoft tasks to review</h3><p>Turn on “Show trusted Microsoft tasks” to see the complete collection.</p></div>'}`;
+        ${tasks.length ? `<div class="maintenance-detail-list">${tasks.map((task) => {
+          const guidance = this._safetyGuidance(task, 'task');
+          const isDisabled = !!task.managedDisabled || task.state === 'Disabled';
+          const canToggle = isDisabled ? true : guidance.canDisable;
+          const drawer = this._renderAiExplainDrawer('task', task, { hideOfflineSummary: true });
+          return `<details class="maintenance-detail-row task-compact-row ${task.flagged ? 'flagged' : ''}" ${drawer ? 'open' : ''}><summary><span class="task-summary-main"><strong>${this.e(task.name)}</strong><small class="cell-truncate" title="${this.e(task.description || task.purpose || 'Scheduled task')}">${this.e(task.description || task.purpose || 'Scheduled task')}</small></span><span class="maintenance-task-meta">${this._safetyBadge(guidance)} <span>${this.e(task.state)} · ${this.e(task.risk)}</span></span></summary><div class="task-guidance-bar">${this._renderSafetyGuidance(task, 'task')}<div class="task-guidance-actions"><button type="button" class="btn btn-xs ${isDisabled ? 'btn-primary' : 'btn-ghost'}" data-action="toggle-task" data-task-id="${this.e(task.id)}" data-enable="${isDisabled}" ${canToggle ? '' : `disabled title="${this.e(this.t('tools.safety.protectedHint', 'Core OS and security entries are protected and cannot be disabled.'))}"`}>${this.e(isDisabled ? this.t('tools.safety.restore', 'Restore') : this.t('tools.safety.disable', 'Disable'))}</button><button type="button" class="btn btn-xs btn-ghost" data-action="explain-ai" data-kind="task" data-item-id="${this.e(task.id)}">${this.e(this.t('tools.aiExplain.button', 'Explain with local AI'))}</button></div></div>${drawer}<div class="maintenance-detail-grid"><dl><dt>Raw task name</dt><dd>${this.e(task.rawName)}</dd><dt>Task path</dt><dd>${this.e(task.path)}</dd><dt>Publisher</dt><dd>${this.e(task.publisher || 'Unknown')}</dd><dt>Author</dt><dd>${this.e(task.author || 'Unknown')}</dd><dt>Privilege</dt><dd>${this.e(task.runLevel || 'Unknown')}</dd><dt>Last / next run</dt><dd>${this.e(task.lastRunTime || 'Never')} / ${this.e(task.nextRunTime || 'Not scheduled')}</dd><dt>Last result</dt><dd>${this.e(task.lastResult)}</dd><dt>Risk reason</dt><dd>${this.e(task.flagReason || 'No high-confidence risk signal.')}</dd></dl><div><h4>Actions</h4>${(task.actions || []).map((action) => `<div class="action-detail"><strong>${this.e(action.type)}</strong><span class="path-cell" title="${this.e(action.execute || action.classId)}">${this.e(action.execute || action.classId || 'No executable or COM class reported')}</span><small>${this.e(action.arguments || action.data || '')}</small><small>${this.e(action.publisher || '')} · ${this.e(action.signature || 'Unknown signature')}</small>${action.execute ? `<button class="btn btn-xs btn-ghost" data-action="reveal" data-path="${this.e(action.execute)}">File location</button>` : ''}</div>`).join('') || '<p>No task actions were returned.</p>'}<h4>Triggers</h4>${(task.triggers || []).map((trigger) => `<p>${this.e(trigger.Type || trigger.type)} · ${this.e(trigger.StartBoundary || trigger.startBoundary || 'No start time')}</p>`).join('') || '<p>No triggers reported.</p>'}</div></div></details>`;
+        }).join('')}</div>` : '<div class="maintenance-empty"><h3>No non-Microsoft tasks to review</h3><p>Turn on “Show trusted Microsoft tasks” to see the complete collection.</p></div>'}`;
     },
 
     _renderHosts(result) {
@@ -702,8 +1065,18 @@
 
     _renderStartup(result) {
       const items = result.items || [];
+      const aiLabel = this.t('tools.aiExplain.button', 'Explain with local AI');
       return `${this._summaryTiles([['Startup items', items.length], ['Registry', items.filter((item) => item.source === 'registry').length], ['Startup folders', items.filter((item) => item.source === 'startup-folder').length], ['Disabled', items.filter((item) => item.enabled === false).length]])}
-        ${items.length ? `<div class="maintenance-table-wrap"><table class="maintenance-table"><thead><tr><th>Application</th><th>Publisher</th><th>Source</th><th>Command</th><th>Risk</th><th></th></tr></thead><tbody>${items.map((item) => `<tr><td><strong>${this.e(item.friendlyName || item.name)}</strong><small>${this.e(item.name)}</small></td><td>${this.e(item.publisher || 'Unknown')}<small>${this.e(item.signature || 'Unknown signature')}</small></td><td>${this.e(item.scope)}<small>${this.e(item.source)} · ${this.e(item.location)}</small></td><td class="path-cell" title="${this.e(item.command)}">${this.e(item.command)}</td><td><span class="tag-pill tag-${this.e(item.risk || 'medium')}">${this.e(item.risk || 'unknown')}</span><small>${this.e(item.riskReason)}</small></td><td><button class="btn btn-sm ${item.enabled === false ? 'btn-primary' : 'btn-ghost'}" data-action="toggle-startup" data-item-id="${this.e(item.id)}" data-enable="${item.enabled === false}">${item.enabled === false ? 'Enable' : 'Disable'}</button></td></tr>`).join('')}</tbody></table></div>` : '<div class="maintenance-empty"><h3>No startup items found</h3><p>No supported Run, RunOnce, or Startup-folder entries were returned.</p></div>'}`;
+        ${items.length ? `<div class="maintenance-table-wrap"><table class="maintenance-table maintenance-table-compact maintenance-table-startup"><colgroup><col style="width:40%"><col style="width:18%"><col style="width:12%"><col style="width:12%"><col style="width:18%"></colgroup><thead><tr><th>Application</th><th>Publisher</th><th>Source</th><th>${this.e(this.t('tools.safety.colSafety', 'Safety to disable'))}</th><th></th></tr></thead><tbody>${items.map((item) => {
+          const guidance = this._safetyGuidance(item, 'startup');
+          const key = this._aiDrawerKey('startup', item.id);
+          const expanded = this._expandedItemKey === key || this._aiExplain?.key === key;
+          const isDisabled = item.enabled === false;
+          const canToggle = isDisabled || guidance.canDisable;
+          const subLine = item.command || item.location || item.name || '';
+          const riskPill = item.risk && item.risk !== 'low' ? ` <span class="tag-pill tag-${this.e(item.risk)} compact-risk-pill">${this.e(item.risk)}</span>` : '';
+          return `<tr class="compact-row ${expanded ? 'is-expanded' : ''}"><td class="primary-cell"><strong class="cell-truncate" title="${this.e(item.friendlyName || item.name)}">${this.e(item.friendlyName || item.name)}</strong><small class="cell-truncate" title="${this.e(item.command || item.location || '')}">${this.e(subLine)}</small></td><td><span class="cell-truncate" title="${this.e(item.publisher || 'Unknown')}">${this.e(item.publisher || 'Unknown')}</span><small class="cell-truncate" title="${this.e(item.signature || 'Unknown signature')}">${this.e(item.signature || 'Unknown signature')}</small></td><td><span class="cell-truncate" title="${this.e(item.scope || '')}">${this.e(item.scope || '')}</span><small class="cell-truncate" title="${this.e(item.location || item.source || '')}">${this.e(item.source || '')}</small></td><td class="safety-col-cell">${this._safetyBadge(guidance)}${riskPill}</td><td class="button-cell button-cell-compact"><button class="btn btn-xs ${isDisabled ? 'btn-primary' : 'btn-ghost'}" data-action="toggle-startup" data-item-id="${this.e(item.id)}" data-enable="${isDisabled}" ${canToggle ? '' : `disabled title="${this.e(this.t('tools.safety.protectedHint', 'Core OS and security entries are protected and cannot be disabled.'))}"`}>${this.e(isDisabled ? this.t('tools.safety.restore', 'Restore') : this.t('tools.safety.disable', 'Disable'))}</button><button type="button" class="btn btn-xs btn-ghost row-expand-btn ${expanded ? 'expanded' : ''}" data-action="toggle-item-details" data-kind="startup" data-item-id="${this.e(item.id)}" aria-expanded="${expanded}" aria-label="${this.e(aiLabel)}" title="${this.e(aiLabel)}">${this.icon('chevron-right')}</button></td></tr>${expanded ? `<tr class="ai-explain-row"><td colspan="5">${this._renderItemDetailDrawer('startup', item)}</td></tr>` : ''}`;
+        }).join('')}</tbody></table></div>` : '<div class="maintenance-empty"><h3>No startup items found</h3><p>No supported Run, RunOnce, or Startup-folder entries were returned.</p></div>'}`;
     },
 
     _renderSoftware(result) {
@@ -763,7 +1136,8 @@
     _renderVault(result) {
       const items = result.items || [];
       const staged = items.filter((item) => item.status === 'staged');
-      return `${this._summaryTiles([[this.t('tools.vault.availableToRestore', 'Available to restore'), staged.length], [this.t('tools.vault.stagedData', 'Staged data'), this.bytes(staged.reduce((sum, item) => sum + item.sizeBytes, 0))], [this.t('tools.vault.actuallyReclaimed', 'Actually reclaimed'), this.bytes(items.filter((item) => item.status === 'purged').reduce((sum, item) => sum + item.sizeBytes, 0))]])}<div class="maintenance-result-banner result-clean"><strong>${this.e(this.t('tools.vault.stagedNotDeleted', 'Staged files are never deleted'))}</strong><span>${this.e(this.t('tools.vault.stagedNotDeletedDesc', 'Staged files stay on disk until they expire or you delete them.'))}</span></div>${items.length ? `<div class="maintenance-table-wrap"><table class="maintenance-table"><thead><tr><th>${this.e(this.t('tools.vault.originalPath', 'Original path'))}</th><th>${this.e(this.t('tools.vault.operation', 'Operation'))}</th><th>${this.e(this.t('tools.vault.size', 'Size'))}</th><th>${this.e(this.t('tools.vault.expires', 'Expires'))}</th><th>${this.e(this.t('tools.vault.status', 'Status'))}</th><th></th></tr></thead><tbody>${items.map((item) => `<tr><td class="path-cell" title="${this.e(item.originalPath)}">${this.e(item.originalPath)}</td><td>${this.e(item.operation)}</td><td>${this.bytes(item.sizeBytes)}</td><td>${this.e(new Date(item.expiresAt).toLocaleString())}</td><td>${this.e(this.t(`tools.vault.status.${item.status}`, item.status))}</td><td class="button-cell">${item.status === 'staged' ? `<button class="btn btn-sm btn-primary" data-action="restore-vault" data-vault-id="${this.e(item.id)}">${this.e(this.t('tools.vault.restore', 'Restore'))}</button><button class="btn btn-sm btn-danger" data-action="purge-vault" data-vault-id="${this.e(item.id)}">${this.e(this.t('tools.vault.purgeNow', 'Delete Now'))}</button>` : ''}${['purged', 'restored'].includes(item.status) ? `<button class="btn btn-sm btn-ghost" data-action="delete-vault-log" data-vault-id="${this.e(item.id)}">${this.e(this.t('tools.vault.removeLog', 'Remove log'))}</button>` : ''}<button class="btn btn-sm btn-ghost" data-action="reveal" data-path="${this.e(item.originalPath)}">${this.e(this.t('tools.vault.originalLocation', 'Original location'))}</button></td></tr>`).join('')}</tbody></table></div>` : `<div class="maintenance-empty"><h3>${this.e(this.t('tools.vault.empty', 'The File Vault is empty'))}</h3><p>${this.e(this.t('tools.vault.emptyDesc', 'Files staged from Large Files, Duplicate Finder, and leftover cleanup will appear here.'))}</p></div>`}`;
+      const disabledConfigs = items.filter((item) => item.status === 'disabled');
+      return `${this._summaryTiles([[this.t('tools.vault.availableToRestore', 'Available to restore'), staged.length + disabledConfigs.length], [this.t('tools.vault.stagedData', 'Staged data'), this.bytes(staged.reduce((sum, item) => sum + item.sizeBytes, 0))], [this.t('tools.vault.actuallyReclaimed', 'Actually reclaimed'), this.bytes(items.filter((item) => item.status === 'purged').reduce((sum, item) => sum + item.sizeBytes, 0))]])}<div class="maintenance-result-banner result-clean"><strong>${this.e(this.t('tools.vault.stagedNotDeleted', 'Staged files are never deleted'))}</strong><span>${this.e(this.t('tools.vault.configRollbackNote', 'Disabled startup items, services, and scheduled tasks stay here until restored.'))}</span></div>${items.length ? `<div class="maintenance-table-wrap"><table class="maintenance-table"><thead><tr><th>${this.e(this.t('tools.vault.originalPath', 'Original path'))}</th><th>${this.e(this.t('tools.vault.operation', 'Operation'))}</th><th>${this.e(this.t('tools.vault.size', 'Size'))}</th><th>${this.e(this.t('tools.vault.expires', 'Expires'))}</th><th>${this.e(this.t('tools.vault.status', 'Status'))}</th><th></th></tr></thead><tbody>${items.map((item) => `<tr><td class="path-cell" title="${this.e(item.originalPath)}">${this.e(item.metadata?.displayName || item.originalPath)}${item.metadata?.displayName ? `<small>${this.e(item.originalPath)}</small>` : ''}</td><td>${this.e(item.operation)}</td><td>${this.bytes(item.sizeBytes)}</td><td>${item.status === 'disabled' || item.metadata?.persistent ? this.e(this.t('tools.vault.untilRestored', 'Until restored')) : this.e(new Date(item.expiresAt).toLocaleString())}</td><td>${this.e(this.t(`tools.vault.status.${item.status}`, item.status))}</td><td class="button-cell">${item.status === 'staged' || item.status === 'disabled' ? `<button class="btn btn-sm btn-primary" data-action="restore-vault" data-vault-id="${this.e(item.id)}">${this.e(this.t('tools.vault.restore', 'Restore'))}</button>` : ''}${item.status === 'staged' ? `<button class="btn btn-sm btn-danger" data-action="purge-vault" data-vault-id="${this.e(item.id)}">${this.e(this.t('tools.vault.purgeNow', 'Delete Now'))}</button>` : ''}${['purged', 'restored'].includes(item.status) ? `<button class="btn btn-sm btn-ghost" data-action="delete-vault-log" data-vault-id="${this.e(item.id)}">${this.e(this.t('tools.vault.removeLog', 'Remove log'))}</button>` : ''}${item.status !== 'disabled' && !item.metadata?.persistent ? `<button class="btn btn-sm btn-ghost" data-action="reveal" data-path="${this.e(item.originalPath)}">${this.e(this.t('tools.vault.originalLocation', 'Original location'))}</button>` : ''}</td></tr>`).join('')}</tbody></table></div>` : `<div class="maintenance-empty"><h3>${this.e(this.t('tools.vault.empty', 'The File Vault is empty'))}</h3><p>${this.e(this.t('tools.vault.emptyDesc', 'Files staged from Large Files, Duplicate Finder, and leftover cleanup will appear here.'))}</p></div>`}`;
     },
 
     _renderPersistence(result) {
@@ -821,6 +1195,8 @@
     async _handleAction(target) {
       const action = target.dataset.action;
       if (action === 'open-tool') {
+        this._expandedItemKey = null;
+        this._closeAiExplain({ rerender: false });
         this._selectedToolId = target.dataset.toolId;
         this._notice = null;
         await this._loadServiceState(this._selectedToolId);
@@ -828,7 +1204,7 @@
         this._workspace()?.focus?.();
         return;
       }
-      if (action === 'back-hub') { this._selectedToolId = null; this._notice = null; this._renderView(); return; }
+      if (action === 'back-hub') { this._expandedItemKey = null; this._closeAiExplain({ rerender: false }); this._selectedToolId = null; this._notice = null; this._renderView(); return; }
       if (action === 'run-tool') { await this._runSelectedTool(); return; }
       if (action === 'sr-refresh') { await this._refreshSystemRestore(); return; }
       if (action === 'sr-create') { await this._createSystemRestorePoint(); return; }
@@ -882,6 +1258,34 @@
       if (action === 'vault-duplicates') { await this._vaultDuplicates(); return; }
       if (action === 'approve-hosts-baseline') { await this._approveHostsBaseline(); return; }
       if (action === 'toggle-startup') { await this._toggleStartup(target.dataset.itemId, target.dataset.enable === 'true'); return; }
+      if (action === 'toggle-service') { await this._toggleService(target.dataset.serviceId, target.dataset.enable === 'true'); return; }
+      if (action === 'toggle-task') { await this._toggleTask(target.dataset.taskId, target.dataset.enable === 'true'); return; }
+      if (action === 'toggle-item-details') {
+        const key = this._aiDrawerKey(target.dataset.kind, target.dataset.itemId);
+        if (this._expandedItemKey === key) {
+          this._expandedItemKey = null;
+          if (this._aiExplain?.key === key) this._closeAiExplain({ rerender: false });
+        } else {
+          if (this._aiExplain && this._aiExplain.key !== key) this._closeAiExplain({ rerender: false });
+          this._expandedItemKey = key;
+        }
+        this._renderView();
+        return;
+      }
+      if (action === 'explain-ai') { await this._openAiExplain(target.dataset.kind, target.dataset.itemId); return; }
+      if (action === 'ask-ai-explain') { await this._runAiExplain(); return; }
+      if (action === 'stop-ai-explain') {
+        if (this._aiExplain?.requestId) {
+          try { window.soterios?.ai?.cancel?.(this._aiExplain.requestId); } catch (_) {}
+          this._aiExplain.requestId = null;
+        }
+        if (this._aiExplain) {
+          this._aiExplain.state = 'cancelled';
+          this._paintAiExplainLive();
+        }
+        return;
+      }
+      if (action === 'close-ai-explain') { this._closeAiExplain({ rerender: true }); return; }
       if (action === 'launch-uninstaller') { await this._launchUninstaller(target.dataset.appName); return; }
       if (action === 'debloat-remove') { await this._removeDebloat(); return; }
       if (action === 'debloat-rescan') { this._debloatSelected.clear(); this._debloatRestore = null; await this._runScript('windows-debloat', { mode: 'analyze' }); return; }
@@ -926,6 +1330,7 @@
         return;
       }
       if (target.id === 'showMicrosoftTasks') { this._taskShowMicrosoft = target.checked; this._renderView(); return; }
+      if (target.id === 'hideMicrosoftServices') { this._serviceHideMicrosoft = target.checked; this._renderView(); return; }
       if (target.id === 'serviceRiskFilter') { this._serviceRiskFilter = target.value; this._renderView(); return; }
       if (target.id === 'maintenancePreset') {
         const wrap = this._container.querySelector('#maintenanceCustomIntervalWrap');
@@ -1125,6 +1530,9 @@
     },
 
     async _runScript(scriptId, scriptArgs) {
+      if (this._aiExplain && this._selectedToolId === scriptId) {
+        this._closeAiExplain({ rerender: false });
+      }
       this._notice = null;
       delete this._results[scriptId];
       const started = await Api.startTool('run-script', { scriptId, scriptArgs }, { source: 'manual' });
@@ -1287,14 +1695,78 @@
       this._setNotice('Hosts baseline approved.', 'success');
     },
 
+    _formatToggleError(response, fallback) {
+      if (response && response.errorKey) return this.t(response.errorKey, response.error || fallback);
+      return (response && response.error) || fallback;
+    },
+
     async _toggleStartup(itemId, enable) {
       const item = this._results['list-startup-items']?.items?.find((entry) => entry.id === itemId);
       if (!item) throw new Error('Startup item is no longer available.');
-      const ok = await this._confirm({ title: `${enable ? 'Enable' : 'Disable'} startup item?`, message: `${item.friendlyName || item.name}\n${item.command}`, confirmLabel: enable ? 'Enable' : 'Disable' });
+      const guidance = this._safetyGuidance(item, 'startup');
+      const breaks = this.t(guidance.breaksKey, guidance.defaultBreaks || '');
+      const ok = await this._confirm({
+        title: enable
+          ? this.t('tools.startup.confirmRestoreTitle', 'Restore startup item?')
+          : this.t('tools.startup.confirmDisableTitle', 'Disable startup item?'),
+        message: this.t('tools.startup.confirmBody', '{name}\n{target}\n\n{tier}\n{breaks}', {
+          name: item.friendlyName || item.name,
+          target: item.command || item.location || '',
+          tier: this._safetyTierLabel(guidance.tier),
+          breaks
+        }),
+        confirmLabel: enable ? this.t('tools.safety.restore', 'Restore') : this.t('tools.safety.disable', 'Disable')
+      });
       if (!ok) return;
       const response = await window.soterios.startup.toggle(item, enable);
-      if (!response.ok) throw new Error(response.error);
+      if (!response.ok) throw new Error(this._formatToggleError(response, 'Could not update startup item.'));
       await this._runScript('list-startup-items', {});
+    },
+
+    async _toggleService(serviceId, enable) {
+      const service = this._results['windows-services-report']?.services?.find((entry) => entry.id === serviceId || entry.name === serviceId);
+      if (!service) throw new Error('Windows service is no longer available.');
+      const guidance = this._safetyGuidance(service, 'service');
+      const breaks = this.t(guidance.breaksKey, guidance.defaultBreaks || '');
+      const ok = await this._confirm({
+        title: enable
+          ? this.t('tools.services.confirmRestoreTitle', 'Restore Windows service?')
+          : this.t('tools.services.confirmDisableTitle', 'Disable Windows service?'),
+        message: this.t('tools.services.confirmBody', '{name} ({service})\n\n{tier}\n{breaks}', {
+          name: service.displayName || service.name,
+          service: service.name,
+          tier: this._safetyTierLabel(guidance.tier),
+          breaks
+        }),
+        confirmLabel: enable ? this.t('tools.safety.restore', 'Restore') : this.t('tools.safety.disable', 'Disable')
+      });
+      if (!ok) return;
+      const response = await window.soterios.services.toggle(service, enable);
+      if (!response.ok) throw new Error(this._formatToggleError(response, 'Could not update Windows service.'));
+      await this._runScript('windows-services-report', {});
+    },
+
+    async _toggleTask(taskId, enable) {
+      const task = this._results['scheduled-tasks-report']?.tasks?.find((entry) => entry.id === taskId);
+      if (!task) throw new Error('Scheduled task is no longer available.');
+      const guidance = this._safetyGuidance(task, 'task');
+      const breaks = this.t(guidance.breaksKey, guidance.defaultBreaks || '');
+      const ok = await this._confirm({
+        title: enable
+          ? this.t('tools.tasks.confirmRestoreTitle', 'Restore scheduled task?')
+          : this.t('tools.tasks.confirmDisableTitle', 'Disable scheduled task?'),
+        message: this.t('tools.tasks.confirmBody', '{name}\n{target}\n\n{tier}\n{breaks}', {
+          name: task.name,
+          target: `${task.path || '\\'}${task.rawName || ''}`,
+          tier: this._safetyTierLabel(guidance.tier),
+          breaks
+        }),
+        confirmLabel: enable ? this.t('tools.safety.restore', 'Restore') : this.t('tools.safety.disable', 'Disable')
+      });
+      if (!ok) return;
+      const response = await window.soterios.tasks.toggle(task, enable);
+      if (!response.ok) throw new Error(this._formatToggleError(response, 'Could not update scheduled task.'));
+      await this._runScript('scheduled-tasks-report', {});
     },
 
     async _launchUninstaller(appName) {
