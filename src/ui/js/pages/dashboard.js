@@ -366,6 +366,9 @@ stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="r
               </div>
             </div>
             <div id="thermalGpus" class="page-subtitle" style="margin-top:12px; font-size:0.85rem;"></div>
+            <div style="margin-top:10px;">
+              <button type="button" class="btn btn-xs" id="btnViewSpikes">${escapeHtml(t('thermal.viewSpikes'))}</button>
+            </div>
           </div>
 
           <div class="card" id="diskHealthCard" data-dashboard-card="disk-health">
@@ -1187,6 +1190,13 @@ async function loadWarnings() {
     if (btnOpenNetwork) {
       btnOpenNetwork.addEventListener('click', () => {
         if (window.AppRouter) window.AppRouter.navigate('network');
+      });
+    }
+    const btnViewSpikes = document.getElementById('btnViewSpikes');
+    if (btnViewSpikes) {
+      btnViewSpikes.addEventListener('click', () => {
+        if (window.Pages?.processes) window.Pages.processes._pendingOpenView = 'spikes';
+        if (window.AppRouter) window.AppRouter.navigate('processes');
       });
     }
 

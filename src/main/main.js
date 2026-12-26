@@ -91,6 +91,7 @@ const lifecycleRefs = {
   persistenceMonitor: null,
   extensionBridge: null,
   processService: null,
+  spikeForensics: null,
   trayController: null,
   networkStatsTimer: null,
   pruneTimer: null,
@@ -848,6 +849,8 @@ app.whenReady().then(async () => {
     notify: (title, body, level) => showNotification(t(title), t(body), level),
   });
   lifecycleRefs.processService = services.processService;
+  lifecycleRefs.spikeForensics = services.spikeForensics;
+  services.spikeForensics?.start?.();
   services.processReputation = new ProcessReputationService({
     db,
     processService: services.processService,

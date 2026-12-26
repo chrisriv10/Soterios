@@ -42,6 +42,7 @@ function stopLifecycleServices(refs = {}, clearTimer = clearInterval) {
   safe(() => refs.persistenceMonitor?.stop());
   safe(() => refs.extensionBridge?.stop());
   safe(() => refs.removableDriveCoordinator?.dispose());
+  safe(() => refs.spikeForensics?.dispose());
   safe(() => refs.processService?.stop());
   safe(() => refs.trayController?.dispose());
   safe(() => { if (refs.networkStatsTimer) clearTimer(refs.networkStatsTimer); });

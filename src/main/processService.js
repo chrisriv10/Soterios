@@ -505,7 +505,7 @@ class ProcessService extends EventEmitter {
       const sampleStartedAt = Date.now();
       try {
         const raw = await this.collector.sample(options);
-        this._refreshAuxMetrics().catch(() => {});
+        if (!options?.skipAuxMetrics) this._refreshAuxMetrics().catch(() => {});
         const next = await this._normalizeSnapshot(raw);
         const previous = this.snapshot;
         this.snapshot = next;

@@ -36,6 +36,14 @@ window.Pages.processes = {
   _historyRange: 'any',
   _historyRetention: 7,
   _historySelected: null,
+  _spikesData: null,
+  _spikesWindow: 60,
+  _spikesLoading: false,
+  _spikesError: null,
+  _spikesRequestId: 0,
+  _spikesTimer: null,
+  _spikesVisHandler: null,
+  _pendingOpenView: null,
 
   t(key, vars) { return window.I18n?.t(key, vars) ?? key; },
   esc(value) { return window.escapeHtml ? window.escapeHtml(String(value ?? '')) : String(value ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]); },
@@ -79,6 +87,13 @@ window.Pages.processes = {
     this._historyRisk = 'all';
     this._historyStatus = 'all';
     this._historyRange = 'any';
+    this._spikesData = null;
+    this._spikesError = null;
+    this._spikesLoading = false;
+    this._clearSpikesTimer();
+    const initialView = this._pendingOpenView === 'spikes' ? 'spikes' : 'live';
+    this._pendingOpenView = null;
+    this._view = initialView;
     try { this._mode = localStorage.getItem('soterios.processMode') || 'simple'; } catch (_) { this._mode = 'simple'; }
     if (!['simple', 'technical'].includes(this._mode)) this._mode = 'simple';
     this._sortBy = this._mode === 'technical' ? 'tree' : 'risk';
@@ -95,6 +110,7 @@ window.Pages.processes = {
             <div class="pi-mode-toggle" role="group" aria-label="${this.esc(this.t('processes.historyView'))}">
               <button class="pi-mode-btn ${this._view === 'live' ? 'active' : ''}" data-view="live">${this.esc(this.t('processes.liveView'))}</button>
               <button class="pi-mode-btn ${this._view === 'history' ? 'active' : ''}" data-view="history">${this.esc(this.t('processes.historyView'))}</button>
+              <button class="pi-mode-btn ${this._view === 'spikes' ? 'active' : ''}" data-view="spikes">${this.esc(this.t('processes.spikesView'))}</button>
             </div>
             <div class="pi-mode-toggle" role="group" aria-label="${this.esc(this.t('processes.viewMode'))}">
               <button class="pi-mode-btn ${this._mode === 'simple' ? 'active' : ''}" data-mode="simple">${this.esc(this.t('processes.simpleMode'))}</button>
@@ -193,11 +209,30 @@ window.Pages.processes = {
           <aside id="phDetails" class="pi-details" aria-label="${this.esc(this.t('processes.details'))}" hidden></aside>
           </div>
         </div>
+
+        <div id="piSpikesView" class="pi-spikes" hidden>
+          <div class="pi-toolbar">
+            <label class="pi-retention-wrap"><span>${this.esc(this.t('processes.spikesWindowLabel'))}</span>
+              <select id="psWindow" class="pi-select compact" aria-label="${this.esc(this.t('processes.spikesWindowLabel'))}">
+                <option value="15">${this.esc(this.t('processes.spikesWindow15m'))}</option>
+                <option value="30">${this.esc(this.t('processes.spikesWindow30m'))}</option>
+                <option value="60" selected>${this.esc(this.t('processes.spikesWindow60m'))}</option>
+              </select>
+            </label>
+            <button class="btn btn-sm" id="psRefresh">${this.esc(this.t('processes.spikesRefresh'))}</button>
+            <span id="psCount" class="pi-count" aria-live="polite"></span>
+          </div>
+          <p class="pi-capability-note pi-spikes-subtitle">${this.esc(this.t('processes.spikesSubtitle'))}</p>
+          <div id="psNotices" class="pi-spikes-notices"></div>
+          <div id="psDiskHealth" class="pi-spikes-disk"></div>
+          <div id="psContent" class="pi-spikes-list"></div>
+        </div>
       </section>`;
 
     this._bindEvents();
     this._renderSortOptions();
     this._renderColumnHeader();
+    if (this._view === 'spikes') this._setView('spikes');
     this._connect().catch((error) => this._showError(error));
     window.api.invoke('db:getSetting', 'processInspector.mode', this._mode).then((mode) => {
       if (['simple', 'technical'].includes(mode) && mode !== this._mode) this._setMode(mode, false);
@@ -249,6 +284,28 @@ window.Pages.processes = {
       if (row) this._openHistoryDetails(Number(row.dataset.historyId));
     });
     container.querySelector('#phViewport').addEventListener('keydown', (event) => this._handleHistoryKeyboard(event));
+    const psWindow = container.querySelector('#psWindow');
+    if (psWindow) {
+      psWindow.value = String(this._spikesWindow);
+      psWindow.addEventListener('change', (event) => {
+        const val = Number(event.target.value);
+        this._spikesWindow = [15, 30, 60].includes(val) ? val : 60;
+        this._loadSpikes();
+      });
+    }
+    container.querySelector('#psRefresh')?.addEventListener('click', () => this._loadSpikes());
+    container.querySelector('#psContent')?.addEventListener('click', (event) => this._handleSpikeAction(event));
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      if (this._spikesVisHandler) document.removeEventListener('visibilitychange', this._spikesVisHandler);
+      this._spikesVisHandler = () => {
+        if (document.hidden) {
+          this._clearSpikesTimer();
+        } else if (this._view === 'spikes' && this._container) {
+          this._scheduleSpikesRefresh();
+        }
+      };
+      document.addEventListener('visibilitychange', this._spikesVisHandler);
+    }
     const viewport = container.querySelector('#piViewport');
     viewport.addEventListener('scroll', () => this._renderVirtualRows());
     viewport.addEventListener('keydown', (event) => this._handleKeyboard(event));
@@ -850,6 +907,11 @@ window.Pages.processes = {
   },
 
   destroy() {
+    this._clearSpikesTimer();
+    if (this._spikesVisHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this._spikesVisHandler);
+    }
+    this._spikesVisHandler = null;
     for (const unsubscribe of this._unsubscribers.splice(0)) { try { unsubscribe(); } catch (_) {} }
     window.soterios?.process?.stopSubscription?.().catch(() => {});
     document.querySelectorAll('.pi-modal-backdrop').forEach((node) => node.remove());
@@ -861,13 +923,25 @@ window.Pages.processes = {
     this._history = [];
     this._historyTotal = 0;
     this._historySelected = null;
+    this._spikesData = null;
+    this._spikesError = null;
+    this._spikesLoading = false;
     this._visible = [];
+  },
+
+  openSpikesView() {
+    if (!this._container) {
+      this._pendingOpenView = 'spikes';
+      return false;
+    }
+    this._setView('spikes');
+    return true;
   },
 
   // ---- Persistent history view (Issue #122) ----
 
   _setView(view) {
-    if (!['live', 'history'].includes(view)) return;
+    if (!['live', 'history', 'spikes'].includes(view)) return;
     this._view = view;
     this._container?.querySelectorAll('[data-view]').forEach((button) => button.classList.toggle('active', button.dataset.view === view));
     // The live subscription keeps running underneath; only rendering target
@@ -878,13 +952,24 @@ window.Pages.processes = {
     }
     const historyView = this._container?.querySelector('#piHistoryView');
     if (historyView) historyView.hidden = view !== 'history';
-    if (view === 'history') {
+    const spikesView = this._container?.querySelector('#piSpikesView');
+    if (spikesView) spikesView.hidden = view !== 'spikes';
+    if (view === 'spikes') {
+      this._closeDetails();
+      this._historySelected = null;
+      const historyPanel = this._container?.querySelector('#phDetails');
+      if (historyPanel) { historyPanel.hidden = true; historyPanel.innerHTML = ''; }
+      this._loadSpikes();
+      this._scheduleSpikesRefresh();
+    } else if (view === 'history') {
+      this._clearSpikesTimer();
       this._closeDetails();
       this._renderHistoryColumnHeader();
       this._checkHistoryPrivacy();
       this._loadHistoryRetention();
       this._loadHistory(true);
     } else {
+      this._clearSpikesTimer();
       this._historySelected = null;
       const historyPanel = this._container?.querySelector('#phDetails');
       if (historyPanel) { historyPanel.hidden = true; historyPanel.innerHTML = ''; }
@@ -1149,5 +1234,302 @@ window.Pages.processes = {
     if (!value) return null;
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? null : date.toLocaleString();
+  },
+
+  // ---- Idle Spike Forensics view ----
+
+  _clearSpikesTimer() {
+    if (this._spikesTimer) {
+      clearTimeout(this._spikesTimer);
+      this._spikesTimer = null;
+    }
+  },
+
+  _scheduleSpikesRefresh() {
+    this._clearSpikesTimer();
+    if (this._view !== 'spikes' || !this._container) return;
+    if (typeof document !== 'undefined' && document.hidden) return;
+    this._spikesTimer = setTimeout(() => {
+      this._spikesTimer = null;
+      if (this._view !== 'spikes' || !this._container) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      this._loadSpikes().finally(() => this._scheduleSpikesRefresh());
+    }, 15000);
+  },
+
+  async _loadSpikes() {
+    if (this._view !== 'spikes' || !this._container) return;
+    const requestId = (this._spikesRequestId = (this._spikesRequestId || 0) + 1);
+    this._spikesLoading = true;
+    this._spikesError = null;
+    const content = this._container.querySelector('#psContent');
+    if (content && !this._spikesData) {
+      content.innerHTML = `<div class="empty-state"><span class="spinner"></span>&nbsp;${this.esc(this.t('processes.loading'))}</div>`;
+    }
+    try {
+      const data = await window.soterios.process.getSpikes({ windowMinutes: this._spikesWindow });
+      if (requestId !== this._spikesRequestId || this._view !== 'spikes' || !this._container) return;
+      this._spikesData = data || null;
+      this._renderSpikes();
+    } catch (error) {
+      if (requestId !== this._spikesRequestId || this._view !== 'spikes' || !this._container) return;
+      this._spikesError = error?.message || String(error);
+      if (content) {
+        content.innerHTML = `<div class="empty-state pi-inline-error">${this.esc(this.t('processes.spikesLoadError', { error: this._spikesError }))}</div>`;
+      }
+    } finally {
+      if (requestId === this._spikesRequestId) this._spikesLoading = false;
+    }
+  },
+
+  _formatMinutes(ms) {
+    const mins = Math.max(0, Math.round((Number(ms) || 0) / 60000));
+    return `${mins}m`;
+  },
+
+  _spikeTierInfo(tier) {
+    if (tier === 'windows-maintenance') {
+      return {
+        cls: 'tier-windows',
+        label: this.t('processes.spikesTierWindows'),
+        desc: this.t('processes.spikesTierWindowsDesc'),
+      };
+    }
+    if (tier === 'third-party-utility') {
+      return {
+        cls: 'tier-third-party',
+        label: this.t('processes.spikesTierThirdParty'),
+        desc: this.t('processes.spikesTierThirdPartyDesc'),
+      };
+    }
+    return {
+      cls: 'tier-unknown',
+      label: this.t('processes.spikesTierUnknown'),
+      desc: this.t('processes.spikesTierUnknownDesc'),
+    };
+  },
+
+  _spikeSigLabel(sigState) {
+    if (sigState === 'verified') return this.t('processes.spikesSigVerified');
+    if (sigState === 'unsigned') return this.t('processes.spikesSigUnsigned');
+    return this.t('processes.spikesSigUnknown');
+  },
+
+  _spikeToolLabel(toolId) {
+    if (toolId === 'list-startup-items') return this.t('processes.spikesActionReviewStartup');
+    if (toolId === 'windows-services-report') return this.t('processes.spikesActionReviewServices');
+    if (toolId === 'scheduled-tasks-report') return this.t('processes.spikesActionReviewTasks');
+    return '';
+  },
+
+  _spikeTriggerBadge(trigger) {
+    if (trigger === 'disk') return `<span class="pi-spike-trigger trigger-disk">${this.esc(this.t('processes.spikesMetricDisk'))}</span>`;
+    if (trigger === 'thermal') return `<span class="pi-spike-trigger trigger-thermal">${this.esc(this.t('processes.spikesMetricThermal'))}</span>`;
+    return `<span class="pi-spike-trigger trigger-cpu">${this.esc(this.t('processes.spikesMetricCpu'))}</span>`;
+  },
+
+  _renderSpikes() {
+    const data = this._spikesData;
+    const noticesEl = this._container?.querySelector('#psNotices');
+    const diskEl = this._container?.querySelector('#psDiskHealth');
+    const countEl = this._container?.querySelector('#psCount');
+    const contentEl = this._container?.querySelector('#psContent');
+    if (!data || !contentEl) return;
+
+    const coverage = data.coverage || {};
+    const spikes = Array.isArray(data.spikes) ? data.spikes : [];
+    if (countEl) countEl.textContent = `${this.t('processes.spikesView')}: ${spikes.length}`;
+
+    if (noticesEl) {
+      const notices = [];
+      if (coverage.privacyMode) {
+        notices.push(`<div class="pi-provider-notice"><strong>${this.esc(this.t('processes.spikesView'))}</strong><span>${this.esc(this.t('processes.spikesPrivacyPaused'))}</span></div>`);
+      }
+      if (!coverage.sampleCount) {
+        notices.push(`<div class="pi-spike-banner">${this.esc(this.t('processes.spikesCoverageEmpty'))}</div>`);
+      } else if (coverage.coverageMs + 60000 < coverage.requestedWindowMs) {
+        notices.push(`<div class="pi-spike-banner">${this.esc(this.t('processes.spikesCoveragePartial', {
+          covered: this._formatMinutes(coverage.coverageMs),
+          requested: this._formatMinutes(coverage.requestedWindowMs),
+        }))}</div>`);
+      } else if (coverage.backgroundCaptureActive) {
+        notices.push(`<div class="pi-spike-banner">${this.esc(this.t('processes.spikesCoverageActive'))}</div>`);
+      }
+      if (!coverage.thermalAvailable) {
+        notices.push(`<div class="pi-spike-banner muted">${this.esc(this.t('processes.spikesThermalUnavailable'))}</div>`);
+      }
+      noticesEl.innerHTML = notices.join('');
+    }
+
+    if (diskEl) {
+      const disk = data.diskHealth;
+      if (disk?.available && Array.isArray(disk.disks) && disk.disks.length) {
+        const items = disk.disks.map((d) => {
+          const tempText = d.temperatureC != null ? ` · ${d.temperatureC.toFixed(1)}°C` : '';
+          const healthKey = d.health === 'healthy' ? 'diskHealth.healthy' : (d.health === 'warning' ? 'diskHealth.warning' : 'diskHealth.unknown');
+          return `<span class="pi-spike-disk-pill health-${this.esc(d.health || 'unknown')}">${this.esc(d.name || this.t('diskHealth.unknownDisk'))}: ${this.esc(this.t(healthKey))}${this.esc(tempText)}</span>`;
+        }).join('');
+        diskEl.innerHTML = `<strong>${this.esc(this.t('processes.spikesDiskContext'))}</strong><div class="pi-spike-disk-row">${items}</div>`;
+      } else {
+        diskEl.innerHTML = `<span class="pi-capability-note">${this.esc(this.t('processes.spikesDiskUnavailable'))}</span>`;
+      }
+    }
+
+    if (!spikes.length) {
+      const lifecycle = Array.isArray(data.recentLifecycle) ? data.recentLifecycle : [];
+      const lifecycleHtml = lifecycle.length
+        ? `<section class="pi-spike-card">
+            <h3>${this.esc(this.t('processes.spikesLifecycleHeading'))}</h3>
+            <p class="pi-capability-note">${this.esc(this.t('processes.spikesLifecycleOnlyNote'))}</p>
+            <div class="pi-spike-culprits">${lifecycle.slice(0, 10).map((row) => {
+              const tier = this._spikeTierInfo(row.attribution?.tier);
+              return `<div class="pi-spike-culprit">
+                <div class="pi-spike-culprit-main">
+                  <strong>${this.esc(row.processName || 'unknown')}</strong>
+                  <span class="pi-metric">PID ${this.esc(row.pid ?? '')}</span>
+                  <span class="pi-spike-tier ${this.esc(tier.cls)}" title="${this.esc(tier.desc)}">${this.esc(tier.label)}</span>
+                  <span class="pi-spike-sig">${this.esc(this._spikeSigLabel(row.attribution?.signatureState))}</span>
+                </div>
+                <div class="pi-spike-culprit-actions">
+                  <button type="button" class="btn btn-xs" data-spike-action="history" data-name="${this.esc(row.processName || '')}">${this.esc(this.t('processes.spikesActionHistory'))}</button>
+                  <button type="button" class="btn btn-xs" disabled title="${this.esc(this.t('processes.spikesActionScanUnavailable'))}">${this.esc(this.t('processes.spikesActionScan'))}</button>
+                </div>
+              </div>`;
+            }).join('')}</div>
+          </section>`
+        : '';
+      contentEl.innerHTML = `<div class="empty-state pi-spike-empty">
+        <strong>${this.esc(this.t('processes.spikesEmptyTitle'))}</strong>
+        <p>${this.esc(this.t('processes.spikesEmptyBody'))}</p>
+      </div>${lifecycleHtml}`;
+      return;
+    }
+
+    contentEl.innerHTML = spikes.map((spike) => {
+      const start = this._formatDateTime(spike.startAt) || '';
+      const end = spike.endAt ? new Date(spike.endAt).toLocaleTimeString() : '';
+      const triggerBadges = (spike.triggers || []).map((tr) => this._spikeTriggerBadge(tr)).join('');
+      const metricLines = [];
+      if (spike.cpu?.peak != null) {
+        const delta = spike.cpu.delta != null && spike.cpu.delta > 0 ? ` (${this.t('processes.spikesBaselineDelta', { delta: `+${spike.cpu.delta}%` })})` : '';
+        metricLines.push(`<span>${this.esc(this.t('processes.spikesMetricCpu'))}: <strong>${this.esc(this.t('processes.spikesPeak', { value: `${spike.cpu.peak}%` }))}</strong>${this.esc(delta)}</span>`);
+      }
+      if (spike.disk?.peakBytesPerSec != null) {
+        const delta = spike.disk.deltaBytesPerSec != null && spike.disk.deltaBytesPerSec > 0 ? ` (${this.t('processes.spikesBaselineDelta', { delta: `+${this.formatRate(spike.disk.deltaBytesPerSec)}` })})` : '';
+        metricLines.push(`<span>${this.esc(this.t('processes.spikesMetricDisk'))}: <strong>${this.esc(this.t('processes.spikesPeak', { value: this.formatRate(spike.disk.peakBytesPerSec) }))}</strong>${this.esc(delta)}</span>`);
+      }
+      const thermalLine = spike.thermal?.available
+        ? this.t('processes.spikesThermalContext', {
+            cpu: spike.thermal.peakCpuC != null ? `${spike.thermal.peakCpuC}°C` : this.t('thermal.unavailable'),
+            gpu: spike.thermal.peakGpuC != null ? `${spike.thermal.peakGpuC}°C` : this.t('thermal.unavailable'),
+          })
+        : this.t('processes.spikesThermalUnavailable');
+
+      const culpritsHtml = (spike.culprits || []).map((culprit) => {
+        const attr = culprit.attribution || {};
+        const tier = this._spikeTierInfo(attr.tier);
+        const liveRunning = this._processes.has(culprit.key);
+        const toolLabel = this._spikeToolLabel(attr.recommendedTool);
+        const statsParts = [];
+        if (culprit.cpuPeak != null) statsParts.push(`${this.t('processes.spikesMetricCpu')} ${culprit.cpuPeak}%`);
+        if (culprit.diskIoPeakBytesPerSec != null && culprit.diskIoPeakBytesPerSec > 0) statsParts.push(`${this.t('processes.spikesMetricDisk')} ${this.formatRate(culprit.diskIoPeakBytesPerSec)}`);
+        if ((attr.riskScore || 0) > 0) statsParts.push(this.t('processes.spikesRiskLabel', { score: attr.riskScore }));
+        const reason = Array.isArray(attr.riskReasons) && attr.riskReasons.length ? attr.riskReasons[0] : '';
+        const scanDisabled = culprit.hasExecutablePath && culprit.exePath ? '' : ` disabled title="${this.esc(this.t('processes.spikesActionScanUnavailable'))}"`;
+        return `<div class="pi-spike-culprit">
+          <div class="pi-spike-culprit-main">
+            <strong>${this.esc(culprit.name || 'unknown')}</strong>
+            <span class="pi-metric">PID ${this.esc(culprit.pid ?? '')}</span>
+            <span class="pi-spike-tier ${this.esc(tier.cls)}" title="${this.esc(tier.desc)}">${this.esc(tier.label)}</span>
+            <span class="pi-spike-sig">${this.esc(this._spikeSigLabel(attr.signatureState))}</span>
+            <span class="pi-spike-stats">${this.esc(statsParts.join(' · '))}</span>
+            ${reason ? `<small class="pi-spike-reason">${this.esc(reason)}</small>` : ''}
+            <small class="pi-spike-tier-desc">${this.esc(tier.desc)}</small>
+          </div>
+          <div class="pi-spike-culprit-actions">
+            ${liveRunning
+              ? `<button type="button" class="btn btn-xs" data-spike-action="inspect" data-key="${this.esc(culprit.key)}">${this.esc(this.t('processes.spikesActionInspect'))}</button>`
+              : `<button type="button" class="btn btn-xs" data-spike-action="history" data-name="${this.esc(culprit.name || '')}">${this.esc(this.t('processes.spikesActionHistory'))}</button>`}
+            ${toolLabel
+              ? `<button type="button" class="btn btn-xs" data-spike-action="tool" data-tool-id="${this.esc(attr.recommendedTool)}">${this.esc(toolLabel)}</button>`
+              : ''}
+            <button type="button" class="btn btn-xs" data-spike-action="scan" data-path="${this.esc(culprit.exePath || '')}"${scanDisabled}>${this.esc(this.t('processes.spikesActionScan'))}</button>
+          </div>
+        </div>`;
+      }).join('');
+
+      return `<article class="pi-spike-card">
+        <header class="pi-spike-card-header">
+          <div>
+            <strong>${this.esc(`${start}${end ? ` – ${end}` : ''}`)}</strong>
+            <span class="pi-metric">${this.esc(this.t('processes.spikesDuration', { duration: this._formatDuration(spike.durationMs) }))}</span>
+          </div>
+          <div class="pi-spike-triggers">${triggerBadges}</div>
+        </header>
+        <div class="pi-spike-metrics">${metricLines.join('')}</div>
+        <div class="pi-spike-thermal">${this.esc(thermalLine)}</div>
+        <h3>${this.esc(this.t('processes.spikesCulprits'))}</h3>
+        <div class="pi-spike-culprits">${culpritsHtml}</div>
+      </article>`;
+    }).join('');
+  },
+
+  async _handleSpikeAction(event) {
+    const btn = event.target.closest('button[data-spike-action]');
+    if (!btn || btn.disabled) return;
+    const action = btn.dataset.spikeAction;
+    if (action === 'inspect') {
+      const key = btn.dataset.key;
+      if (!key || !this._processes.has(key)) return;
+      this._setView('live');
+      this._selectedKey = key;
+      this._detailTab = 'overview';
+      this._renderVirtualRows();
+      this._refreshSelectedDetails();
+      return;
+    }
+    if (action === 'history') {
+      const name = btn.dataset.name || '';
+      this._historyQuery = name;
+      this._setView('history');
+      const searchInput = this._container?.querySelector('#phSearch');
+      if (searchInput) searchInput.value = name;
+      return;
+    }
+    if (action === 'tool') {
+      const toolId = btn.dataset.toolId;
+      if (!toolId) return;
+      if (window.Pages?.tools) window.Pages.tools._selectedToolId = toolId;
+      if (window.AppRouter) window.AppRouter.navigate('tools');
+      setTimeout(() => { window.Pages?.tools?.openTool?.(toolId); }, 0);
+      return;
+    }
+    if (action === 'scan') {
+      const exePath = btn.dataset.path;
+      if (!this.hasExecutablePath(exePath)) {
+        alert(this.t('processes.spikesActionScanUnavailable'));
+        return;
+      }
+      try {
+        const check = await window.soterios.process.checkSpikeExecutable(exePath);
+        if (!check?.exists) {
+          const key = check?.reason === 'inaccessible' ? 'processes.spikesScanInaccessible' : 'processes.spikesScanMissing';
+          alert(this.t(key, { path: exePath }));
+          return;
+        }
+        const resolved = check.path || exePath;
+        if (!window.confirm(this.t('processes.spikesScanConfirm', { path: resolved }))) return;
+        if (window.AppRouter) window.AppRouter.navigate('scanner');
+        const scanResult = await window.api.invoke('scan:custom', [resolved]);
+        if (scanResult?.error) {
+          const missing = /not found|enoent|does not exist|no such file/i.test(String(scanResult.error));
+          alert(missing ? this.t('processes.spikesScanMissing', { path: resolved }) : String(scanResult.error));
+        }
+      } catch (error) {
+        const msg = error?.message || String(error);
+        const missing = /not found|enoent|does not exist|no such file/i.test(msg);
+        alert(missing ? this.t('processes.spikesScanMissing', { path: exePath }) : msg);
+      }
+    }
   },
 };

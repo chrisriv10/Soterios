@@ -62,6 +62,11 @@
     _debloatSelected: new Set(),
     _debloatRestoreChecked: true,
     _debloatRestore: null,
+    _driftStatus: null,
+    _driftLoading: false,
+    _driftRestoreChecked: true,
+    _driftSelectedAppx: new Set(),
+    _driftSelectedStartup: new Set(),
 
     e(value) {
       return String(value ?? '')
@@ -171,6 +176,22 @@
       return true;
     },
 
+    async openTool(toolId) {
+      const allowed = new Set(['list-startup-items', 'windows-services-report', 'scheduled-tasks-report', 'persistence-change-monitor']);
+      if (!allowed.has(toolId)) return false;
+      this._selectedToolId = toolId;
+      this._notice = null;
+      if (!this._registry.some((tool) => tool.id === toolId)) return false;
+      try {
+        await this._loadServiceState(toolId);
+      } catch (error) {
+        this._results[toolId] = { __error: error?.message || String(error) };
+      }
+      this._renderView();
+      this._workspace()?.focus?.();
+      return true;
+    },
+
     _ensureSubscriptions() {
       if (this._subscriptionsReady) return;
       this._subscriptionsReady = true;
@@ -256,6 +277,11 @@
       } else if (toolId === 'persistence-change-monitor') {
         const response = await window.soterios.persistence.getStatus();
         this._results[toolId] = response.ok ? response.data : { __error: response.error };
+        if (window.soterios.drift?.getStatus) {
+          const driftRes = await window.soterios.drift.getStatus().catch(() => null);
+          this._driftStatus = driftRes?.ok ? driftRes.data : null;
+          this._syncDriftSelections();
+        }
       }
     },
 
@@ -1115,7 +1141,7 @@
         ${this._summaryTiles([[this.t('tools.debloat.removed', 'Removed'), result.removed?.length || 0, (result.failed?.length || result.skipped?.length) ? '' : 'ok'], [this.t('tools.debloat.failed', 'Failed'), result.failed?.length || 0, result.failed?.length ? 'warn' : ''], [this.t('tools.debloat.skipped', 'Skipped'), result.skipped?.length || 0, result.skipped?.length ? 'warn' : '']])}
         ${result.removed?.length ? `<div class="maintenance-result-banner result-completed"><strong>${this.e(this.t('tools.debloat.removedTitle', 'Packages removed'))}</strong><span>${this.e(result.removed.map((item) => item.name).join(', '))}</span></div>` : ''}
         ${(result.failed?.length || result.skipped?.length) ? this._renderIssueList([...(result.failed || []).map((item) => ({ path: item.name, reason: item.error })), ...(result.skipped || []).map((item) => ({ path: item.id, reason: item.reason }))], this.t('tools.debloat.attention', 'Failed and skipped packages')) : ''}
-        <div class="maintenance-result-toolbar"><span>${this.e(this.t('tools.debloat.rescanHint', 'Re-scan to verify the current package inventory.'))}</span><div class="maintenance-toolbar-actions"><button type="button" class="btn btn-primary" data-action="debloat-rescan">${this.e(this.t('tools.debloat.rescan', 'Re-scan installed apps'))}</button></div></div>`;
+        <div class="maintenance-result-toolbar"><span>${this.e(this.t('tools.debloat.rescanHint', 'Re-scan to verify the current package inventory.'))}</span><div class="maintenance-toolbar-actions">${result.removed?.length ? `<button type="button" class="btn btn-sm" data-action="drift-save-debloat-baseline">${this.e(this.t('tools.drift.saveDebloatBaseline', 'Save removed apps to drift baseline'))}</button>` : ''}<button type="button" class="btn btn-primary" data-action="debloat-rescan">${this.e(this.t('tools.debloat.rescan', 'Re-scan installed apps'))}</button></div></div>`;
     },
 
     _renderLeftovers(result) {
@@ -1143,8 +1169,66 @@
     _renderPersistence(result) {
       const pending = result.pending || (result.items ? result : null);
       const changes = pending?.changes || { added: [], modified: [], removed: [], total: 0 };
-      if (!result.baselineExists && !pending) return '<div class="maintenance-empty"><h3>No approved baseline yet</h3><p>Run a scan, review the collected persistence mechanisms, then explicitly approve the first baseline.</p></div>';
-      return `${this._summaryTiles([['Baseline items', result.baselineItemCount || pending?.itemCount || 0], ['Added', changes.added?.length || 0, changes.added?.length ? 'warn' : ''], ['Modified', changes.modified?.length || 0, changes.modified?.length ? 'warn' : ''], ['Removed', changes.removed?.length || 0]])}<div class="maintenance-result-banner result-${pending?.needsBaselineApproval ? 'warning' : (changes.total ? 'warning' : 'clean')}"><strong>${pending?.needsBaselineApproval ? 'Baseline approval required' : (changes.total ? 'Persistence changes need review' : 'No persistence changes detected')}</strong></div>${pending?.needsBaselineApproval ? '<div class="maintenance-result-toolbar"><span>Approving establishes the first trusted state. It will never update automatically.</span><button class="btn btn-primary" data-action="approve-persistence" data-scope="all">Approve reviewed baseline</button></div>' : ''}${changes.total ? '<div class="maintenance-result-toolbar persistence-selection-toolbar"><label class="check-label"><input type="checkbox" id="persistenceSelectAll"> Select all changes</label><span>Review the selected items before approving them.</span></div>' : ''}${this._renderChangeSection('Added', changes.added)}${this._renderChangeSection('Modified', changes.modified)}${this._renderChangeSection('Removed', changes.removed)}${pending?.warnings?.length ? this._renderIssueList(pending.warnings.map((message) => ({ reason: message })), 'Collector warnings') : ''}`;
+      const driftSection = this._renderDriftSection();
+      if (!result.baselineExists && !pending) return `<div class="maintenance-empty"><h3>No approved baseline yet</h3><p>Run a scan, review the collected persistence mechanisms, then explicitly approve the first baseline.</p></div>${driftSection}`;
+      return `${this._summaryTiles([['Baseline items', result.baselineItemCount || pending?.itemCount || 0], ['Added', changes.added?.length || 0, changes.added?.length ? 'warn' : ''], ['Modified', changes.modified?.length || 0, changes.modified?.length ? 'warn' : ''], ['Removed', changes.removed?.length || 0]])}<div class="maintenance-result-banner result-${pending?.needsBaselineApproval ? 'warning' : (changes.total ? 'warning' : 'clean')}"><strong>${pending?.needsBaselineApproval ? 'Baseline approval required' : (changes.total ? 'Persistence changes need review' : 'No persistence changes detected')}</strong></div>${pending?.needsBaselineApproval ? '<div class="maintenance-result-toolbar"><span>Approving establishes the first trusted state. It will never update automatically.</span><button class="btn btn-primary" data-action="approve-persistence" data-scope="all">Approve reviewed baseline</button></div>' : ''}${changes.total ? '<div class="maintenance-result-toolbar persistence-selection-toolbar"><label class="check-label"><input type="checkbox" id="persistenceSelectAll"> Select all changes</label><span>Review the selected items before approving them.</span></div>' : ''}${this._renderChangeSection('Added', changes.added)}${this._renderChangeSection('Modified', changes.modified)}${this._renderChangeSection('Removed', changes.removed)}${pending?.warnings?.length ? this._renderIssueList(pending.warnings.map((message) => ({ reason: message })), 'Collector warnings') : ''}${driftSection}`;
+    },
+
+    _syncDriftSelections() {
+      const diff = this._driftStatus?.lastScan?.diff;
+      this._driftSelectedAppx = new Set((diff?.reintroducedAppx || []).map((pkg) => pkg.catalogId));
+      this._driftSelectedStartup = new Set((diff?.reenabledStartup || []).map((item) => item.id));
+    },
+
+    _renderDriftSection() {
+      const drift = this._driftStatus;
+      if (!drift && !window.soterios?.drift) return '';
+      const baseline = drift?.baseline;
+      const lastScan = drift?.lastScan;
+      const diff = lastScan?.diff || { reintroducedAppx: [], reenabledStartup: [], skipped: [], total: 0 };
+      const cp = drift?.latestCheckpoint || null;
+      const summaryText = baseline
+        ? this.t('tools.drift.baselineSummary', '{appx} AppX app(s), {startup} disabled startup item(s)', { appx: baseline.debloat?.length || 0, startup: baseline.startup?.length || 0 })
+        : this.t('tools.drift.noBaseline', 'No post-update drift baseline saved yet.');
+      const privacyHtml = drift?.privacyMode
+        ? `<div class="maintenance-result-banner result-warning"><span>${this.e(this.t('tools.drift.privacyPaused', 'Automatic drift checks are paused while Privacy Mode is on. Local baseline and manual checks remain available.'))}</span></div>`
+        : '';
+      const appxHtml = diff.reintroducedAppx?.length
+        ? `<div class="drift-group"><h4>${this.e(this.t('tools.drift.reintroducedAppx', 'Reintroduced AppX packages'))} (${diff.reintroducedAppx.length})</h4>${diff.reintroducedAppx.map((pkg) => `<label class="drift-item-row"><input type="checkbox" class="drift-appx-select" data-id="${this.e(pkg.catalogId)}" ${this._driftSelectedAppx.has(pkg.catalogId) ? 'checked' : ''}><span><strong>${this.e(pkg.name)}</strong><small>${this.e(pkg.packageFullName)}</small></span></label>`).join('')}</div>`
+        : '';
+      const startupHtml = diff.reenabledStartup?.length
+        ? `<div class="drift-group"><h4>${this.e(this.t('tools.drift.reenabledStartup', 'Re-enabled startup items'))} (${diff.reenabledStartup.length})</h4>${diff.reenabledStartup.map((item) => `<label class="drift-item-row"><input type="checkbox" class="drift-startup-select" data-id="${this.e(item.id)}" ${this._driftSelectedStartup.has(item.id) ? 'checked' : ''}><span><strong>${this.e(item.friendlyName || item.name)}</strong><small>${this.e(item.source)} · ${this.e(item.location)}</small><small class="path-cell">${this.e(item.command)}</small></span></label>`).join('')}</div>`
+        : '';
+      const skippedHtml = diff.skipped?.length
+        ? this._renderIssueList(diff.skipped.map((item) => ({ path: item.name || item.id, reason: item.reason })), this.t('tools.drift.skippedItems', 'Skipped items needing manual review'))
+        : '';
+      const statusBanner = lastScan?.baselineExists
+        ? `<div class="maintenance-result-banner result-${diff.total ? 'warning' : 'clean'}"><strong>${this.e(diff.total ? this.t('tools.drift.driftFound', '{count} drifted item(s) detected', { count: diff.total }) : this.t('tools.drift.noDrift', 'No post-update drift detected'))}</strong></div>`
+        : '';
+      const reapplyBar = diff.total
+        ? `<div class="maintenance-result-toolbar"><label class="check-label"><input type="checkbox" id="driftRestorePoint" ${this._driftRestoreChecked ? 'checked' : ''}> ${this.e(this.t('tools.drift.restorePointLabel', 'Create a System Restore point before removing AppX packages'))}</label><button type="button" class="btn btn-sm btn-primary" data-action="drift-reapply">${this.e(this.t('tools.drift.reapplySelected', 'Re-apply selected'))}</button></div>`
+        : '';
+      return `<section class="drift-panel" aria-label="${this.e(this.t('tools.drift.heading', 'Post-Update Drift Detection'))}">
+        <div class="drift-header">
+          <div>
+            <h3>${this.e(this.t('tools.drift.heading', 'Post-Update Drift Detection'))}</h3>
+            <p>${this.e(this.t('tools.drift.subtitle', 'Track intended debloat and disabled startup choices locally to detect changes after Windows Update.'))}</p>
+            <p><strong>${this.e(summaryText)}</strong></p>
+          </div>
+          <div class="drift-actions">
+            <button type="button" class="btn btn-sm" data-action="drift-save-baseline">${this.e(this.t('tools.drift.saveBaseline', 'Save startup baseline'))}</button>
+            ${baseline ? `<button type="button" class="btn btn-sm" data-action="drift-scan" ${this._driftLoading ? 'disabled' : ''}>${this.e(this._driftLoading ? this.t('tools.drift.scanning', 'Checking drift…') : this.t('tools.drift.scan', 'Check for drift'))}</button>` : ''}
+            ${cp ? `<button type="button" class="btn btn-sm btn-ghost" data-action="drift-rollback" data-vault-id="${this.e(cp.id)}">${this.e(this.t('tools.drift.rollbackLast', 'Roll back last re-apply'))}</button>` : ''}
+            ${baseline ? `<button type="button" class="btn btn-sm btn-ghost" data-action="drift-clear-baseline">${this.e(this.t('tools.drift.clearBaseline', 'Clear baseline'))}</button>` : ''}
+          </div>
+        </div>
+        ${privacyHtml}
+        ${statusBanner}
+        ${appxHtml}
+        ${startupHtml}
+        ${reapplyBar}
+        ${skippedHtml}
+      </section>`;
     },
 
     _renderChangeSection(label, changes = []) {
@@ -1298,6 +1382,12 @@
       if (action === 'purge-vault') { await this._purgeVault(target.dataset.vaultId); return; }
       if (action === 'delete-vault-log') { await this._deleteVaultLog(target.dataset.vaultId); return; }
       if (action === 'approve-persistence') { await this._approvePersistence(target.dataset.scope); return; }
+      if (action === 'drift-save-baseline') { await this._driftSaveBaseline(); return; }
+      if (action === 'drift-save-debloat-baseline') { await this._driftSaveDebloatBaseline(); return; }
+      if (action === 'drift-clear-baseline') { await this._driftClearBaseline(); return; }
+      if (action === 'drift-scan') { await this._driftScan(); return; }
+      if (action === 'drift-reapply') { await this._driftReapply(); return; }
+      if (action === 'drift-rollback') { await this._driftRollback(target.dataset.vaultId); return; }
       if (action === 'open-utility') { await window.soterios.shell.openWindowsUtility(target.dataset.utility); return; }
       if (action === 'save-maintenance') { await this._saveMaintenance(); return; }
       if (action === 'run-maintenance') { await this._runMaintenanceNow(); return; }
@@ -1350,6 +1440,15 @@
         return;
       }
       if (target.id === 'debloatRestore') { this._debloatRestoreChecked = target.checked; return; }
+      if (target.id === 'driftRestorePoint') { this._driftRestoreChecked = target.checked; return; }
+      if (target.classList.contains('drift-appx-select')) {
+        target.checked ? this._driftSelectedAppx.add(target.dataset.id) : this._driftSelectedAppx.delete(target.dataset.id);
+        return;
+      }
+      if (target.classList.contains('drift-startup-select')) {
+        target.checked ? this._driftSelectedStartup.add(target.dataset.id) : this._driftSelectedStartup.delete(target.dataset.id);
+        return;
+      }
       if (target.classList.contains('temp-select')) { target.checked ? this._selectedTemp.add(target.dataset.path) : this._selectedTemp.delete(target.dataset.path); return; }
       if (target.classList.contains('duplicate-select')) {
         const group = this._results['duplicate-finder']?.duplicateGroups?.find((entry) => entry.id === target.dataset.groupId);
@@ -1841,6 +1940,126 @@
       const response = await window.soterios.persistence.approve(ids ? { ids } : {});
       if (!response.ok) throw new Error(response.error);
       await this._loadServiceState('persistence-change-monitor'); this._setNotice('Reviewed persistence state approved.', 'success'); this._renderView();
+    },
+
+    async _driftRefreshStatus() {
+      if (!window.soterios?.drift?.getStatus) return;
+      const res = await window.soterios.drift.getStatus();
+      if (res?.ok) {
+        this._driftStatus = res.data;
+        this._syncDriftSelections();
+      }
+    },
+
+    async _driftSaveBaseline() {
+      const res = await window.soterios.drift.saveBaseline({ includeDisabledStartup: true });
+      if (!res?.ok) throw new Error(res?.error || this.t('tools.drift.loadError', 'Post-update drift action failed.'));
+      await this._driftRefreshStatus();
+      this._setNotice(this.t('tools.drift.savedNotice', 'Post-update drift baseline saved locally.'), 'success');
+      this._renderView();
+    },
+
+    async _driftSaveDebloatBaseline() {
+      const removed = this._results['windows-debloat']?.removed || [];
+      const ids = removed.map((item) => item.id).filter(Boolean);
+      if (!ids.length) return;
+      const res = await window.soterios.drift.saveBaseline({ appendDebloatIds: ids, includeDisabledStartup: true });
+      if (!res?.ok) throw new Error(res?.error || this.t('tools.drift.loadError', 'Post-update drift action failed.'));
+      this._setNotice(this.t('tools.drift.savedNotice', 'Post-update drift baseline saved locally.'), 'success');
+      this._renderView();
+    },
+
+    async _driftClearBaseline() {
+      const ok = await this._confirm({
+        title: this.t('tools.drift.clearBaseline', 'Clear baseline'),
+        message: this.t('tools.drift.clearConfirm', 'Delete the saved post-update drift baseline? Installed apps and startup items are not changed.'),
+        confirmLabel: this.t('tools.drift.clearBaseline', 'Clear baseline'),
+        danger: true
+      });
+      if (!ok) return;
+      await window.soterios.drift.clearBaseline();
+      await this._driftRefreshStatus();
+      this._setNotice(this.t('tools.drift.clearedNotice', 'Post-update drift baseline cleared.'), 'info');
+      this._renderView();
+    },
+
+    async _driftScan() {
+      this._driftLoading = true;
+      this._renderView();
+      try {
+        const res = await window.soterios.drift.scan();
+        if (!res?.ok) throw new Error(res?.error || this.t('tools.drift.loadError', 'Post-update drift action failed.'));
+        await this._driftRefreshStatus();
+      } finally {
+        this._driftLoading = false;
+        this._renderView();
+      }
+    },
+
+    async _driftReapply() {
+      const diff = this._driftStatus?.lastScan?.diff || { reintroducedAppx: [], reenabledStartup: [] };
+      const appxTargets = diff.reintroducedAppx.filter((pkg) => this._driftSelectedAppx.has(pkg.catalogId));
+      const startupTargets = diff.reenabledStartup.filter((item) => this._driftSelectedStartup.has(item.id));
+      if (!appxTargets.length && !startupTargets.length) {
+        this._setNotice(this.t('tools.drift.reapplyEmpty', 'Select at least one drifted item to re-apply.'), 'warning');
+        return;
+      }
+      const previewLines = [
+        ...appxTargets.map((pkg) => `• [AppX] ${pkg.name} — ${pkg.packageFullName}`),
+        ...startupTargets.map((item) => `• [Startup] ${item.friendlyName || item.name} — ${item.command}`)
+      ];
+      const ok = await this._confirm({
+        title: this.t('tools.drift.reapplyConfirmTitle', 'Re-apply selected baseline choices?'),
+        message: `${this.t('tools.drift.reapplyConfirmBody', 'Review the exact items below. Startup changes are reversible from File Vault. Removed AppX apps require Microsoft Store reinstall or a System Restore point.')}\n\n${previewLines.join('\n')}`,
+        confirmLabel: this.t('tools.drift.reapplySelected', 'Re-apply selected'),
+        danger: appxTargets.length > 0
+      });
+      if (!ok) return;
+      const payload = {
+        confirmed: true,
+        selectedAppxIds: appxTargets.map((pkg) => pkg.catalogId),
+        selectedStartupIds: startupTargets.map((item) => item.id),
+        createRestorePoint: this._driftRestoreChecked,
+        allowWithoutRestorePoint: false
+      };
+      let res = await window.soterios.drift.reapply(payload);
+      if (!res?.ok && res?.code === 'restore_point_failed') {
+        const proceed = await this._confirm({
+          title: this.t('tools.drift.restorePointFailedTitle', 'System Restore point was not created'),
+          message: `${res.error || ''}\n\n${this.t('tools.drift.restorePointProceed', 'Proceed without creating a System Restore point?')}`,
+          confirmLabel: this.t('tools.drift.restorePointProceed', 'Proceed without creating a System Restore point?'),
+          danger: true
+        });
+        if (!proceed) return;
+        res = await window.soterios.drift.reapply({ ...payload, allowWithoutRestorePoint: true });
+      }
+      if (!res?.ok) throw new Error(res?.error || this.t('tools.drift.loadError', 'Post-update drift action failed.'));
+      await this._driftRefreshStatus();
+      const baseMsg = this.t('tools.drift.reapplyDone', 'Re-applied {appx} AppX removal(s) and {startup} startup disable(s).', {
+        appx: res.removedAppx?.length || 0,
+        startup: res.disabledStartup?.length || 0
+      });
+      const msg = res.manualAppXNote ? `${baseMsg} ${this.t('tools.drift.rollbackAppxNote', 'Removed AppX packages can only be restored from the Microsoft Store or your System Restore point.')}` : baseMsg;
+      this._setNotice(msg, res.failed?.length ? 'warning' : 'success');
+      this._renderView();
+    },
+
+    async _driftRollback(vaultId) {
+      if (!vaultId) return;
+      const ok = await this._confirm({
+        title: this.t('tools.drift.rollbackLast', 'Roll back last re-apply'),
+        message: this.t('tools.drift.rollbackConfirm', 'Restore startup items from this checkpoint? Removed AppX packages cannot be auto-reinstalled and must be restored via Microsoft Store or System Restore.'),
+        confirmLabel: this.t('tools.drift.rollbackLast', 'Roll back last re-apply')
+      });
+      if (!ok) return;
+      const res = await window.soterios.drift.rollback(vaultId);
+      if (!res?.ok) throw new Error(res?.error || this.t('tools.drift.loadError', 'Post-update drift action failed.'));
+      await this._driftRefreshStatus();
+      const startupCount = res.data?.metadata?.restoredStartupCount ?? 0;
+      const baseMsg = this.t('tools.drift.rollbackDone', 'Restored {startup} startup item(s) from checkpoint.', { startup: startupCount });
+      const msg = res.data?.metadata?.manualAppXNote ? `${baseMsg} ${this.t('tools.drift.rollbackAppxNote', 'Removed AppX packages can only be restored from the Microsoft Store or your System Restore point.')}` : baseMsg;
+      this._setNotice(msg, 'success');
+      this._renderView();
     },
 
     _setNotice(message, type = 'info') {

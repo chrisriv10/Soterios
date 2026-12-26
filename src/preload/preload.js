@@ -86,6 +86,14 @@ contextBridge.exposeInMainWorld('soterios', {
       return () => ipcRenderer.removeListener('persistence:progress', listener);
     }
   },
+  drift: {
+    getStatus: () => ipcRenderer.invoke('drift:getStatus'),
+    saveBaseline: (options) => ipcRenderer.invoke('drift:saveBaseline', options),
+    clearBaseline: () => ipcRenderer.invoke('drift:clearBaseline'),
+    scan: () => ipcRenderer.invoke('drift:scan'),
+    reapply: (options) => ipcRenderer.invoke('drift:reapply', options),
+    rollback: (vaultId) => ipcRenderer.invoke('drift:rollback', vaultId)
+  },
   process: {
     getIcons: (exePaths) => ipcRenderer.invoke('process:getIcons', exePaths),
     startSubscription: (options) => ipcRenderer.invoke('process:subscription:start', options),
@@ -104,6 +112,8 @@ contextBridge.exposeInMainWorld('soterios', {
     getHistoryRetention: () => ipcRenderer.invoke('process:history:retention:get'),
     setHistoryRetention: (days) => ipcRenderer.invoke('process:history:retention:set', days),
     clearHistory: () => ipcRenderer.invoke('process:history:clear'),
+    getSpikes: (options) => ipcRenderer.invoke('process:spikes:query', options),
+    checkSpikeExecutable: (filePath) => ipcRenderer.invoke('process:spikes:checkExecutable', filePath),
     onFullSnapshot: (callback) => {
       const listener = (_event, payload) => callback(payload);
       ipcRenderer.on('process:fullSnapshot', listener);

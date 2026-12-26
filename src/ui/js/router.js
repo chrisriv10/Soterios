@@ -28,8 +28,10 @@
       try { window.Pages[currentPage]?.destroy?.(); } catch (_) {}
     }
 
-    // Update navigation indicators
-    navItems.forEach((item) => { item.classList.toggle('active', item.dataset.page === pageId); });
+    // Update navigation indicators (re-query so dynamically rendered nav items never keep stale active state)
+    document.querySelectorAll('.nav-item[data-page]').forEach((item) => {
+      item.classList.toggle('active', item.dataset.page === pageId);
+    });
 
     currentPage = pageId;
 

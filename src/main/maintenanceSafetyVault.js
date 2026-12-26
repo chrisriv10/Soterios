@@ -11,7 +11,8 @@ const CONFIG_BACKUP_KINDS = new Set([
   'startup-registry',
   'startup-folder',
   'windows-service',
-  'scheduled-task'
+  'scheduled-task',
+  'drift-checkpoint'
 ]);
 
 function volumeRoot(filePath) {

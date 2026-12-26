@@ -50,6 +50,7 @@ const { isInside, hasReparseAncestor } = require('../../core/pathSafety');
 const { classifyStartupItem, classifyService, classifyTask } = require('../../scripts/safeScripts/disableSafetyGuidance');
 const { pathLooksRisky: servicePathLooksRisky, signatureLabel: serviceSignatureLabel } = require('../../scripts/safeScripts/windowsServicesReport');
 const { actionLooksRisky: taskActionLooksRisky } = require('../../scripts/safeScripts/scheduledTasksReport');
+const { PostUpdateDriftDetector, DRIFT_CHECKPOINT_KIND } = require('../driftDetector');
 
 const ALLOWED_STARTUP_REG_KEYS = new Set([
   'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
@@ -812,7 +813,12 @@ function register(mainWindow, {
   stopNetworkStatsTimer,
   emergencyLockdown,
   vpnManager,
+  systemRestoreManager,
+  sampleThermal: injectedSampleThermal,
+  sampleDiskHealth: injectedSampleDiskHealth,
 }) {
+  const activeThermalSampler = typeof injectedSampleThermal === 'function' ? injectedSampleThermal : sampleThermal;
+  const activeDiskHealthSampler = typeof injectedSampleDiskHealth === 'function' ? injectedSampleDiskHealth : sampleDiskHealth;
   // -- System --
   ipcMain.handle('app:info', () => ({
     name: app.getName(),
@@ -852,10 +858,10 @@ function register(mainWindow, {
   });
 
   // -- Thermal sensors (read-only) --
-  ipcMain.handle('system:thermalSnapshot', () => sampleThermal());
+  ipcMain.handle('system:thermalSnapshot', () => activeThermalSampler());
 
   // -- Disk SMART health (read-only) --
-  ipcMain.handle('system:diskHealthSnapshot', () => sampleDiskHealth());
+  ipcMain.handle('system:diskHealthSnapshot', () => activeDiskHealthSampler());
 
   ipcMain.handle('folderwatch:toggle', async (_event, enable) => {
     if (!folderWatcher) return { running: false };
@@ -1771,12 +1777,70 @@ function register(mainWindow, {
     logger: thermalLogger
   });
 
+  const driftDetector = new PostUpdateDriftDetector({
+    db,
+    maintenanceSafetyVault,
+    systemRestoreManager,
+    toggleStartup: (item, enable) => toggleControllers.toggleStartup(item, enable),
+    restoreVaultConfigItem: (vaultItem, payload) => toggleControllers.restoreVaultConfigItem(vaultItem, payload),
+    isPrivacyMode: () => Boolean(featureFlags.getFlag(db, 'feature.privacyMode', false)),
+    logger: thermalLogger
+  });
 
   if (maintenanceSafetyVault && typeof maintenanceSafetyVault.setConfigRestorer === 'function') {
-    maintenanceSafetyVault.setConfigRestorer((vaultItem, payload) => (
-      toggleControllers.restoreVaultConfigItem(vaultItem, payload)
-    ));
+    maintenanceSafetyVault.setConfigRestorer((vaultItem, payload) => {
+      if (vaultItem.itemType === DRIFT_CHECKPOINT_KIND) {
+        return driftDetector.rollbackCheckpoint(vaultItem, payload);
+      }
+      return toggleControllers.restoreVaultConfigItem(vaultItem, payload);
+    });
   }
+
+  // -- Post-Update Drift Detection --
+  ipcMain.handle('drift:getStatus', () => ({ ok: true, data: driftDetector.getStatus() }));
+  ipcMain.handle('drift:saveBaseline', (_event, options) => {
+    try {
+      const req = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+      return driftDetector.saveBaseline({
+        debloatIds: Array.isArray(req.debloatIds) ? req.debloatIds : null,
+        appendDebloatIds: Array.isArray(req.appendDebloatIds) ? req.appendDebloatIds : null,
+        includeDisabledStartup: req.includeDisabledStartup !== false
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('drift:clearBaseline', () => driftDetector.clearBaseline());
+  ipcMain.handle('drift:scan', async () => {
+    try {
+      return await driftDetector.scan({ source: 'manual' });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('drift:reapply', async (_event, options) => {
+    try {
+      const req = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+      return await driftDetector.reapply({
+        confirmed: req.confirmed === true,
+        selectedAppxIds: Array.isArray(req.selectedAppxIds) ? req.selectedAppxIds : [],
+        selectedStartupIds: Array.isArray(req.selectedStartupIds) ? req.selectedStartupIds : [],
+        createRestorePoint: req.createRestorePoint !== false,
+        allowWithoutRestorePoint: req.allowWithoutRestorePoint === true
+      });
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+  ipcMain.handle('drift:rollback', async (_event, vaultId) => {
+    if (!maintenanceSafetyVault) return { ok: false, error: 'File Vault unavailable' };
+    try {
+      const res = await maintenanceSafetyVault.restore(String(vaultId || ''));
+      return { ok: true, data: res };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
 
   ipcMain.handle('startup:toggle', async (_event, item, enable) => {
     return toggleControllers.toggleStartup(item, !!enable);

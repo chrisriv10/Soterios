@@ -1,11 +1,14 @@
 'use strict';
 
 const { ipcMain, shell, dialog } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const { validateProcessKey } = require('../processService');
 
 const MAX_QUERY_LENGTH = 200;
+const MAX_PATH_LENGTH = 520;
 const MAX_SECTIONS = 9;
+const ALLOWED_SPIKE_WINDOWS = new Set([15, 30, 60]);
 
 function asObject(value, label = 'request') {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(`Invalid ${label}.`);
@@ -19,7 +22,7 @@ function validQuery(value) {
   return query;
 }
 
-function register(mainWindow, { processService, processInspector, processReputation }) {
+function register(mainWindow, { processService, processInspector, processReputation, spikeForensics }) {
   const service = processService || processInspector;
   if (!service) throw new Error('ProcessService is required.');
   // Persistent lifecycle history rides on the service-owned recorder, so
@@ -129,6 +132,34 @@ function register(mainWindow, { processService, processInspector, processReputat
   ipcMain.handle('process:history:clear', () => {
     const result = historyStore().clear();
     return { success: true, deleted: Number(result?.changes) || 0 };
+  });
+
+  // Idle Spike Forensics (RAM-only 60m correlated windows, zero idle DOM/IPC).
+  ipcMain.handle('process:spikes:query', async (_event, options) => {
+    if (!spikeForensics) throw new Error('Spike forensics is unavailable.');
+    const request = options == null ? {} : asObject(options, 'spikes query');
+    const requestedMin = request.windowMinutes == null ? 60 : Number(request.windowMinutes);
+    const windowMinutes = ALLOWED_SPIKE_WINDOWS.has(requestedMin) ? requestedMin : 60;
+    return spikeForensics.query({ windowMinutes });
+  });
+
+  ipcMain.handle('process:spikes:checkExecutable', (_event, filePath) => {
+    if (typeof filePath !== 'string') return { ok: false, exists: false, reason: 'missing' };
+    const trimmed = filePath.trim();
+    if (!trimmed || trimmed.length > MAX_PATH_LENGTH || /[\r\n\0]/.test(trimmed) || !/^[A-Za-z]:[\\/]/.test(trimmed)) {
+      return { ok: false, exists: false, reason: 'missing' };
+    }
+    const resolved = path.resolve(trimmed);
+    try {
+      const stat = fs.statSync(resolved);
+      if (!stat.isFile()) return { ok: false, exists: false, reason: 'missing' };
+      return { ok: true, exists: true, path: resolved };
+    } catch (err) {
+      if (err && (err.code === 'EACCES' || err.code === 'EPERM')) {
+        return { ok: false, exists: false, reason: 'inaccessible' };
+      }
+      return { ok: false, exists: false, reason: 'missing' };
+    }
   });
 }
 
