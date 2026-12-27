@@ -2009,7 +2009,7 @@ async renderAlertHits(content) {
     } catch (_) {}
     const hits = status.recentHits || [];
 
-    const hitsKey = hits.map(h => h.key).join('|');
+    const hitsKey = hits.map((h) => `${h.key}:${h.count || 1}:${h.suppressed ? 1 : 0}`).join('|');
     if (this._lastAlertHitsKey === hitsKey && list.innerHTML && !list.classList.contains('empty-state')) {
       return;
     }
@@ -2032,15 +2032,30 @@ async renderAlertHits(content) {
       const alertType = h.classification === 'MALICIOUS' ? 'blockedIp' : 'suspiciousActivity';
       const alertTitle = t(`network.alert.${alertType}`);
       const alertDesc = t(`network.alert.${alertType}Desc`);
+      const count = Math.max(1, Number(h.count) || 1);
+      const tier = h.attribution && h.attribution.tier;
+      const attrLabel = tier === 'windows-maintenance'
+        ? t('firewall.attribution.windowsComponent')
+        : tier === 'third-party-utility'
+          ? t('firewall.attribution.thirdParty')
+          : t('firewall.attribution.unverified');
       
       return `
       <div class="list-row" style="display:flex; flex-direction:column; gap:8px; padding:12px; border-bottom:1px solid var(--glass-border); background:var(--bg-surface); border-radius:6px; border-left:3px solid var(--danger);">
         <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px;">
           <div style="flex:1;">
-            <div style="font-weight:600; font-size:0.85rem; color:var(--danger); margin-bottom:4px;">${escapeHtml(alertTitle)}</div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+              <span style="font-weight:600; font-size:0.85rem; color:var(--danger);">${escapeHtml(alertTitle)}</span>
+              ${count > 1 ? `<span class="log-tag fw-coalesce-badge">${escapeHtml(t('network.alert.coalescedBadge', { count }))}</span>` : ''}
+              ${h.suppressed ? `<span class="log-tag fw-snooze-badge">${escapeHtml(t('network.alert.suppressedBadge'))}</span>` : ''}
+            </div>
             <div style="font-family:monospace; font-size:0.9rem; margin-bottom:4px;">${escapeHtml(h.remoteAddress || '')}${h.remotePort ? ':' + escapeHtml(h.remotePort) : ''}</div>
             <div style="font-size:0.8rem; color:var(--text-dim); margin-bottom:6px;">${escapeHtml(alertDesc)}</div>
-            <div class="page-subtitle" style="font-size:0.75rem;">${escapeHtml(t('network.alertPidState', { pid: h.pid || 'n/a', state: h.state || '' }))}</div>
+            <div class="page-subtitle" style="font-size:0.75rem;">${escapeHtml([
+              t('network.alertPidState', { pid: h.pid || 'n/a', state: h.state || '' }),
+              h.processName ? h.processName : '',
+              h.attribution ? t('network.alert.attributionLabel', { label: attrLabel }) : ''
+            ].filter(Boolean).join(' · '))}</div>
           </div>
         </div>
         <div style="display:flex; flex-direction:column; gap:6px; margin-top:4px;">

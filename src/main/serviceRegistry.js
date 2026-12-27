@@ -88,7 +88,9 @@ class ServiceRegistry {
       processInspector,
       processService,
       db,
-      notify
+      notify,
+      isPrivacyMode: () => Boolean(featureFlags.getFlag(db, 'feature.privacyMode', false)),
+      logger
     });
     const emergencyLockdown = new EmergencyLockdown(db, eventBus, notify);
     const vpnManager = new VpnManager();
