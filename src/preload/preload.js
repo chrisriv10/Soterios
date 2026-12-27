@@ -49,7 +49,13 @@ contextBridge.exposeInMainWorld('soterios', {
     openWindowsUtility: (utility) => ipcRenderer.invoke('shell:openWindowsUtility', utility)
   },
   app: {
-    info: () => ipcRenderer.invoke('app:info')
+    info: () => ipcRenderer.invoke('app:info'),
+    onVisibilityChanged: (callback) => {
+      if (typeof callback !== 'function') return () => {};
+      const listener = (_event, payload) => callback(payload);
+      ipcRenderer.on('window:visibilityChanged', listener);
+      return () => ipcRenderer.removeListener('window:visibilityChanged', listener);
+    }
   },
   startup: {
     getIcons: (exePaths) => ipcRenderer.invoke('startup:getIcons', exePaths),

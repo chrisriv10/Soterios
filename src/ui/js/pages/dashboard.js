@@ -1253,6 +1253,8 @@ async function loadWarnings() {
     // timer handle is registered for cleanup so navigation never leaks it.
     const THERMAL_REFRESH_MS = 15000;
     let thermalTimer = null;
+    let diskTimer = null;
+    let pageHidden = Boolean(typeof document !== 'undefined' && document.hidden);
     const formatTempC = (value) => `${value.toFixed(1)}°C`;
     async function refreshThermal() {
       if (!hasView() || !container.querySelector('#thermalCpu')) return;
@@ -1294,20 +1296,23 @@ async function loadWarnings() {
         if (cpuEl) cpuEl.textContent = `${t('thermal.cpu')}: ${t('thermal.unavailable')}`;
         if (gpusEl) gpusEl.textContent = `${t('thermal.gpu')}: ${t('thermal.unavailable')}`;
       } finally {
-        if (hasView() && container.querySelector('#thermalCpu')) {
+        if (hasView() && !pageHidden && container.querySelector('#thermalCpu')) {
           thermalTimer = setTimeout(refreshThermal, THERMAL_REFRESH_MS);
         }
       }
     }
-    this.cleanups.push(() => { if (thermalTimer) clearTimeout(thermalTimer); thermalTimer = null; });
-    refreshThermal();
+    const clearTelemetryTimers = () => {
+      if (thermalTimer) { clearTimeout(thermalTimer); thermalTimer = null; }
+      if (diskTimer) { clearTimeout(diskTimer); diskTimer = null; }
+    };
+    this.cleanups.push(clearTelemetryTimers);
+    if (!pageHidden) refreshThermal();
 
     // Disk SMART health (issue #121): display-only snapshot refreshed on a
     // slow page-owned cadence. Same lifecycle pattern as thermal telemetry:
     // recursive setTimeout, cleanup on navigation, late results ignored.
     const DISK_HEALTH_REFRESH_MS = 10 * 60 * 1000;
     const DISK_HEALTH_RAW_LIMIT = 65536;
-    let diskTimer = null;
     const formatSizeGB = (bytes) => {
       const numeric = Number(bytes);
       if (!Number.isFinite(numeric) || numeric <= 0) return null;
@@ -1398,13 +1403,29 @@ async function loadWarnings() {
         if (!hasView()) return;
         renderDiskHealth({ disks: [], available: false, sampledAt: null });
       } finally {
-        if (hasView() && container.querySelector('#diskHealthSummary')) {
+        if (hasView() && !pageHidden && container.querySelector('#diskHealthSummary')) {
           diskTimer = setTimeout(refreshDiskHealth, DISK_HEALTH_REFRESH_MS);
         }
       }
     }
-    this.cleanups.push(() => { if (diskTimer) clearTimeout(diskTimer); diskTimer = null; });
-    refreshDiskHealth();
+    if (!pageHidden) refreshDiskHealth();
+
+    const handleDashboardVisibility = (hidden) => {
+      pageHidden = Boolean(hidden);
+      clearTelemetryTimers();
+      if (!pageHidden && hasView()) {
+        refreshThermal();
+        refreshDiskHealth();
+      }
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      const onVisChange = () => handleDashboardVisibility(document.hidden);
+      document.addEventListener('visibilitychange', onVisChange);
+      this.cleanups.push(() => document.removeEventListener('visibilitychange', onVisChange));
+    }
+    if (window.Api && typeof window.Api.onWindowVisibilityChanged === 'function') {
+      this.cleanups.push(window.Api.onWindowVisibilityChanged((payload) => handleDashboardVisibility(Boolean(payload?.hidden))));
+    }
 
     if (btnRefreshWarnings) btnRefreshWarnings.addEventListener('click', async () => {
       const originalLabel = btnRefreshWarnings.textContent;

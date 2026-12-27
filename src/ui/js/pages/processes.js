@@ -43,6 +43,8 @@ window.Pages.processes = {
   _spikesRequestId: 0,
   _spikesTimer: null,
   _spikesVisHandler: null,
+  _visibilityUnsub: null,
+  _subscriptionPausedByVisibility: false,
   _pendingOpenView: null,
 
   t(key, vars) { return window.I18n?.t(key, vars) ?? key; },
@@ -295,16 +297,18 @@ window.Pages.processes = {
     }
     container.querySelector('#psRefresh')?.addEventListener('click', () => this._loadSpikes());
     container.querySelector('#psContent')?.addEventListener('click', (event) => this._handleSpikeAction(event));
+    const onHiddenState = (hidden) => this._handleVisibilityChange(Boolean(hidden));
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
       if (this._spikesVisHandler) document.removeEventListener('visibilitychange', this._spikesVisHandler);
-      this._spikesVisHandler = () => {
-        if (document.hidden) {
-          this._clearSpikesTimer();
-        } else if (this._view === 'spikes' && this._container) {
-          this._scheduleSpikesRefresh();
-        }
-      };
+      this._spikesVisHandler = () => onHiddenState(document.hidden);
       document.addEventListener('visibilitychange', this._spikesVisHandler);
+    }
+    if (this._visibilityUnsub) {
+      try { this._visibilityUnsub(); } catch (_) {}
+      this._visibilityUnsub = null;
+    }
+    if (window.Api && typeof window.Api.onWindowVisibilityChanged === 'function') {
+      this._visibilityUnsub = window.Api.onWindowVisibilityChanged((payload) => onHiddenState(Boolean(payload?.hidden)));
     }
     const viewport = container.querySelector('#piViewport');
     viewport.addEventListener('scroll', () => this._renderVirtualRows());
@@ -906,12 +910,34 @@ window.Pages.processes = {
     });
   },
 
+  _handleVisibilityChange(hidden) {
+    if (hidden) {
+      this._clearSpikesTimer();
+      if (this._container && !this._subscriptionPausedByVisibility) {
+        this._subscriptionPausedByVisibility = true;
+        window.soterios?.process?.stopSubscription?.().catch(() => {});
+      }
+      return;
+    }
+    if (!this._container) return;
+    if (this._subscriptionPausedByVisibility) {
+      this._subscriptionPausedByVisibility = false;
+      window.soterios?.process?.startSubscription?.({ intervalMs: 1000 }).catch(() => {});
+    }
+    if (this._view === 'spikes') this._scheduleSpikesRefresh();
+  },
+
   destroy() {
     this._clearSpikesTimer();
     if (this._spikesVisHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
       document.removeEventListener('visibilitychange', this._spikesVisHandler);
     }
     this._spikesVisHandler = null;
+    if (this._visibilityUnsub) {
+      try { this._visibilityUnsub(); } catch (_) {}
+      this._visibilityUnsub = null;
+    }
+    this._subscriptionPausedByVisibility = false;
     for (const unsubscribe of this._unsubscribers.splice(0)) { try { unsubscribe(); } catch (_) {} }
     window.soterios?.process?.stopSubscription?.().catch(() => {});
     document.querySelectorAll('.pi-modal-backdrop').forEach((node) => node.remove());

@@ -1031,6 +1031,16 @@ app.whenReady().then(async () => {
     });
     services.trayController = lifecycleRefs.trayController;
 
+    const notifyVisibility = (hidden) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('window:visibilityChanged', { hidden: Boolean(hidden) });
+      }
+    };
+    mainWindow.on('hide', () => notifyVisibility(true));
+    mainWindow.on('minimize', () => notifyVisibility(true));
+    mainWindow.on('show', () => notifyVisibility(false));
+    mainWindow.on('restore', () => notifyVisibility(false));
+
     mainWindow.on('close', (event) => {
       if (!isQuitting && lifecycleRefs.trayController?.tray) {
         event.preventDefault();

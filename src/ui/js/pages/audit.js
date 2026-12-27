@@ -4,7 +4,21 @@ window.Pages['audit'] = {
   _cacheTimestamp: null,
   _loadRequestId: 0,
   _isLoading: false,
+  _activeStopCreeping: null,
+  _activeUnsubscribeProgress: null,
   CACHE_TTL_MS: 5 * 60 * 1000, // 5 minutes
+  destroy() {
+    this._loadRequestId += 1;
+    this._isLoading = false;
+    if (typeof this._activeStopCreeping === 'function') {
+      try { this._activeStopCreeping(); } catch (_) {}
+      this._activeStopCreeping = null;
+    }
+    if (typeof this._activeUnsubscribeProgress === 'function') {
+      try { this._activeUnsubscribeProgress(); } catch (_) {}
+      this._activeUnsubscribeProgress = null;
+    }
+  },
   t(key, vars) {
     return window.I18n?.t(key, vars) ?? key;
   },
@@ -311,6 +325,7 @@ window.Pages['audit'] = {
       if (creepTimer) clearInterval(creepTimer);
       creepTimer = null;
     };
+    self._activeStopCreeping = stopCreeping;
     const startCreeping = () => {
       stopCreeping();
       creepTimer = setInterval(() => {
@@ -361,6 +376,7 @@ content.innerHTML = self.loadingHtml();
           }
         }
       });
+      self._activeUnsubscribeProgress = unsubscribeProgress;
 
       const [results, ignored] = await Promise.all([
         window.api.invoke('audit:run'),
@@ -401,7 +417,9 @@ content.innerHTML = self.loadingHtml();
       if (isCurrent()) content.innerHTML = `<div class="empty-state">${escapeHtml(t('audit.error', { error: error.message }))}</div>`;
     } finally {
       if (typeof unsubscribeProgress === 'function') unsubscribeProgress();
+      if (self._activeUnsubscribeProgress === unsubscribeProgress) self._activeUnsubscribeProgress = null;
       stopCreeping();
+      if (self._activeStopCreeping === stopCreeping) self._activeStopCreeping = null;
       if (requestId === self._loadRequestId) {
         self._isLoading = false;
         self.setAuditLoading(container, false);

@@ -82,6 +82,10 @@ const Api = {
   onToolRunProgress(callback) { return window.soterios.tools.onRunProgress(callback); },
   onToolRunComplete(callback) { return window.soterios.tools.onRunComplete(callback); },
   onToolProgress(toolId, callback) { return window.soterios.tools.onProgress(toolId, callback); },
+  onWindowVisibilityChanged(callback) {
+    if (typeof window.soterios?.app?.onVisibilityChanged !== 'function') return () => {};
+    return window.soterios.app.onVisibilityChanged(callback);
+  },
   async pickFolder() { return window.soterios.dialog.pickFolder(); },
   async pickFiles() { return window.soterios.dialog.pickFiles(); },
   async showItemInFolder(filePath) { return window.soterios.shell.showItemInFolder(filePath); },

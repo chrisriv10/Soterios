@@ -28,7 +28,6 @@ function positionTrayWindow(tray, trayWindow) {
 function initTrayDashboard({ app, mainWindow, getSummary, vpnManager, db, i18n }) {
   let tray = null;
   let trayWindow = null;
-  let vpnUpdateInterval = null;
 
   const showMain = () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -158,13 +157,6 @@ function initTrayDashboard({ app, mainWindow, getSummary, vpnManager, db, i18n }
   ]);
   tray.setContextMenu(contextMenu);
 
-  // Update VPN menu periodically when tray is open
-  tray.on('click', async () => {
-    if (trayWindow.isVisible()) {
-      await updateVpnMenu();
-    }
-  });
-
   return {
     tray,
     trayWindow,
@@ -172,9 +164,13 @@ function initTrayDashboard({ app, mainWindow, getSummary, vpnManager, db, i18n }
     updateVpnMenu,
     dispose: () => {
       hideTrayWindow();
-      if (vpnUpdateInterval) clearInterval(vpnUpdateInterval);
+      if (trayWindow && !trayWindow.isDestroyed()) {
+        trayWindow.removeListener?.('blur', hideTrayWindow);
+        trayWindow.destroy();
+      }
       if (tray) tray.destroy();
-      if (trayWindow && !trayWindow.isDestroyed()) trayWindow.destroy();
+      tray = null;
+      trayWindow = null;
     }
   };
 }

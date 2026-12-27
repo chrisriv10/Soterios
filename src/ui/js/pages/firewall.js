@@ -2,6 +2,11 @@ window.Pages = window.Pages || {};
 window.Pages['firewall'] = {
   REFRESH_INTERVAL_MS: 4000,
   _summaryTimer: null,
+  _perimeterTimer: null,
+  _activeContainer: null,
+  _hidden: false,
+  _visHandler: null,
+  _visUnsub: null,
   _ruleQuery: '',
   _ruleActionFilter: 'all',
   _ruleDirectionFilter: 'all',
@@ -78,15 +83,10 @@ window.Pages['firewall'] = {
         this._toggleProfile(container, name, enabled, t);
       });
 
-      if (this._summaryTimer) clearInterval(this._summaryTimer);
-      this._summaryTimer = setInterval(() => {
-        if (!document.body.contains(container)) {
-          clearInterval(this._summaryTimer);
-          this._summaryTimer = null;
-          return;
-        }
-        this._refreshSummary(container, t);
-      }, this.REFRESH_INTERVAL_MS);
+    this._activeContainer = container;
+    this._hidden = Boolean(typeof document !== 'undefined' && document.hidden);
+    this._bindVisibility(container, t);
+    this._startSummaryTimer(container, t);
 
     } catch (e) {
       content.innerHTML = `<div class="empty-state">${escapeHtml(t('firewall.error', { error: e.message }))}</div>`;
@@ -666,20 +666,7 @@ window.Pages['firewall'] = {
       });
     }
 
-    if (this._perimeterTimer) clearInterval(this._perimeterTimer);
-    this._perimeterTimer = setInterval(() => {
-      if (!document.body.contains(container)) {
-        clearInterval(this._perimeterTimer);
-        this._perimeterTimer = null;
-        if (this._particleRaf) cancelAnimationFrame(this._particleRaf);
-        return;
-      }
-      if (this._perimeterPolling) return;
-      this._perimeterPolling = true;
-      this._pollPerimeter(container).finally(() => {
-        this._perimeterPolling = false;
-      });
-    }, 6000);
+    this._startPerimeterTimer(container);
   },
 
   async _pollPerimeter(container) {
@@ -987,7 +974,8 @@ window.Pages['firewall'] = {
     this._particleVisible = true;
 
     const loop = (t) => {
-      if (!document.body.contains(container)) {
+      if (!document.body.contains(container) || this._hidden || (typeof document !== 'undefined' && document.hidden)) {
+        this._particleRaf = null;
         return;
       }
       if (this._particleVisible && !document.hidden && (t - lastFrameTime) >= FRAME_INTERVAL_MS) {
@@ -1014,6 +1002,7 @@ window.Pages['firewall'] = {
     };
     this._particleRaf = requestAnimationFrame(loop);
 
+    if (this._hidden || (typeof document !== 'undefined' && document.hidden)) return;
     if (svg && 'IntersectionObserver' in window) {
       this._particleObserver = new IntersectionObserver((entries) => {
         for (const entry of entries) this._particleVisible = entry.isIntersecting;
@@ -1584,20 +1573,99 @@ window.Pages['firewall'] = {
     });
   },
 
-  destroy() {
+  _stopTimers() {
     if (this._summaryTimer) clearInterval(this._summaryTimer);
     if (this._perimeterTimer) clearInterval(this._perimeterTimer);
     if (this._particleRaf) cancelAnimationFrame(this._particleRaf);
-    if (this._particleObserver) this._particleObserver.disconnect();
     this._summaryTimer = null;
     this._perimeterTimer = null;
     this._particleRaf = null;
+  },
+
+  _startSummaryTimer(container, t) {
+    if (this._summaryTimer) clearInterval(this._summaryTimer);
+    if (this._hidden || (typeof document !== 'undefined' && document.hidden)) return;
+    this._summaryTimer = setInterval(() => {
+      if (!document.body.contains(container) || this._hidden) {
+        if (this._summaryTimer) clearInterval(this._summaryTimer);
+        this._summaryTimer = null;
+        return;
+      }
+      this._refreshSummary(container, t);
+    }, this.REFRESH_INTERVAL_MS);
+  },
+
+  _startPerimeterTimer(container) {
+    if (this._perimeterTimer) clearInterval(this._perimeterTimer);
+    if (this._hidden || (typeof document !== 'undefined' && document.hidden)) return;
+    this._perimeterTimer = setInterval(() => {
+      if (!document.body.contains(container) || this._hidden) {
+        if (this._perimeterTimer) clearInterval(this._perimeterTimer);
+        this._perimeterTimer = null;
+        if (this._particleRaf) { cancelAnimationFrame(this._particleRaf); this._particleRaf = null; }
+        return;
+      }
+      if (this._perimeterPolling) return;
+      this._perimeterPolling = true;
+      this._pollPerimeter(container).finally(() => {
+        this._perimeterPolling = false;
+      });
+    }, 6000);
+  },
+
+  _handleVisibilityChange(hidden) {
+    if (hidden) {
+      this._hidden = true;
+      this._stopTimers();
+      return;
+    }
+    this._hidden = false;
+    if (this._activeContainer && document.body.contains(this._activeContainer)) {
+      const t = (key, vars) => window.I18n?.t(key, vars) ?? key;
+      this._startSummaryTimer(this._activeContainer, t);
+      if (this._activeContainer.querySelector('#perimeterSvg')) {
+        this._startPerimeterTimer(this._activeContainer);
+        this._startParticleLoop(this._activeContainer);
+      }
+    }
+  },
+
+  _bindVisibility() {
+    if (this._visHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this._visHandler);
+    }
+    if (this._visUnsub) {
+      try { this._visUnsub(); } catch (_) {}
+      this._visUnsub = null;
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      this._visHandler = () => this._handleVisibilityChange(Boolean(document.hidden));
+      document.addEventListener('visibilitychange', this._visHandler);
+    }
+    if (window.Api && typeof window.Api.onWindowVisibilityChanged === 'function') {
+      this._visUnsub = window.Api.onWindowVisibilityChanged((payload) => this._handleVisibilityChange(Boolean(payload?.hidden)));
+    }
+  },
+
+  destroy() {
+    this._stopTimers();
+    if (this._visHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this._visHandler);
+    }
+    this._visHandler = null;
+    if (this._visUnsub) {
+      try { this._visUnsub(); } catch (_) {}
+      this._visUnsub = null;
+    }
+    this._activeContainer = null;
+    this._hidden = false;
+    if (this._particleObserver) this._particleObserver.disconnect();
     this._particleObserver = null;
     this._perimeterPolling = false;
     this._perimeterNodes = new Map();
     this._perimeterNodeEls = new Map();
     this._perimeterActivity = new Map();
-this._perimeterConnToGroup = new Map();
+    this._perimeterConnToGroup = new Map();
     this._selectedKey = null;
     this._lastConnections = [];
     this._selectedRules = new Set();
