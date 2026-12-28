@@ -50,6 +50,11 @@
     "ps-list": "^9.0.0",
     "systeminformation": "5.33.40"
   },
+  "overrides": {
+    "electron-updater": {
+      "semver": "^7.8.6"
+    }
+  },
   "devDependencies": {
     "@electron/rebuild": "^4.2.1",
     "@types/chrome": "^0.3.10",
