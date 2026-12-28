@@ -3,6 +3,7 @@
 const { execFile } = require('child_process');
 const path = require('path');
 const crypto = require('crypto');
+const { classifyStartupItem } = require('./disableSafetyGuidance');
 
 const REGISTRY_LOCATIONS = [
   'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Run',
@@ -124,6 +125,7 @@ $out | ConvertTo-Json -Depth 5 -Compress
     item.risk = item.signature === 'Valid' ? 'low' : (/\\temp\\|\\users\\public\\|\\appdata\\roaming\\/i.test(item.command) ? 'high' : 'medium');
     item.riskReason = item.risk === 'high' ? 'Runs from a commonly abused user-writable location.'
       : (item.risk === 'medium' ? `Signature status is ${item.signature}.` : 'Digitally signed startup item.');
+    item.safetyGuidance = classifyStartupItem(item);
     onProgress?.({ phase: 'enriching', label: 'Checking startup item publishers', pct: 40 + Math.round(((index + 1) / Math.max(rows.length, 1)) * 59), count: index + 1, total: rows.length, cancelable: true });
     return item;
   });

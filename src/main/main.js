@@ -91,6 +91,7 @@ const lifecycleRefs = {
   persistenceMonitor: null,
   extensionBridge: null,
   processService: null,
+  spikeForensics: null,
   trayController: null,
   networkStatsTimer: null,
   pruneTimer: null,
@@ -848,6 +849,8 @@ app.whenReady().then(async () => {
     notify: (title, body, level) => showNotification(t(title), t(body), level),
   });
   lifecycleRefs.processService = services.processService;
+  lifecycleRefs.spikeForensics = services.spikeForensics;
+  services.spikeForensics?.start?.();
   services.processReputation = new ProcessReputationService({
     db,
     processService: services.processService,
@@ -1027,6 +1030,16 @@ app.whenReady().then(async () => {
       i18n
     });
     services.trayController = lifecycleRefs.trayController;
+
+    const notifyVisibility = (hidden) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('window:visibilityChanged', { hidden: Boolean(hidden) });
+      }
+    };
+    mainWindow.on('hide', () => notifyVisibility(true));
+    mainWindow.on('minimize', () => notifyVisibility(true));
+    mainWindow.on('show', () => notifyVisibility(false));
+    mainWindow.on('restore', () => notifyVisibility(false));
 
     mainWindow.on('close', (event) => {
       if (!isQuitting && lifecycleRefs.trayController?.tray) {

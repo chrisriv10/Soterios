@@ -5,6 +5,7 @@ const { requestText } = require('../ipc/_shared');
 const {
   isPathInScanReportsDir,
 } = require('../../security/reportExport');
+const featureFlags = require('../../core/featureFlags');
 
 const VALID_FIREWALL_PROFILES = ['Domain', 'Private', 'Public'];
 
@@ -33,6 +34,14 @@ function register(mainWindow, { db, firewallManager }) {
 
   ipcMain.handle('firewall:createRule', async (_event, spec) => {
     return firewallManager.createRule(spec);
+  });
+
+  ipcMain.handle('firewall:previewAppRule', async (_event, spec) => {
+    return firewallManager.previewAppRule(spec);
+  });
+
+  ipcMain.handle('firewall:createAppRule', async (_event, spec) => {
+    return firewallManager.createAppRule(spec);
   });
 
   ipcMain.handle('firewall:deleteRule', async (_event, name) => {
@@ -121,6 +130,9 @@ function register(mainWindow, { db, firewallManager }) {
 
   // -- WHOIS lookup (no API key required) --
   ipcMain.handle('network:whois', async (_event, ip) => {
+    if (featureFlags.getFlag(db, 'feature.privacyMode', false) || !featureFlags.getFlag(db, 'feature.externalLookups', true)) {
+      throw new Error('WHOIS lookup is disabled while Privacy Mode or external lookups are off.');
+    }
     if (!ip || !isValidIp(ip)) throw new Error('Invalid address.');
     const res = await requestText(`https://ipwho.is/${encodeURIComponent(ip)}`);
     if (res.statusCode !== 200) throw new Error(`WHOIS lookup failed (${res.statusCode}).`);

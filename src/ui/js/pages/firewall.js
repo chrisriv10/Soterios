@@ -2,10 +2,22 @@ window.Pages = window.Pages || {};
 window.Pages['firewall'] = {
   REFRESH_INTERVAL_MS: 4000,
   _summaryTimer: null,
+  _perimeterTimer: null,
+  _activeContainer: null,
+  _hidden: false,
+  _visHandler: null,
+  _visUnsub: null,
   _ruleQuery: '',
   _ruleActionFilter: 'all',
   _ruleDirectionFilter: 'all',
+  _ruleFilterEls: null,
+  _ruleFilterHandlers: null,
   _selectedRules: new Set(),
+  _hygieneStatus: null,
+  _hygieneNotice: '',
+  _appRulePreview: null,
+  _appRuleNotice: null,
+  _lastCreatedRollback: null,
 
   t(key, vars) {
     return window.I18n?.t(key, vars) ?? key;
@@ -36,13 +48,16 @@ window.Pages['firewall'] = {
     try {
       const profilesPromise = window.api.invoke('firewall:status');
       const rulesPromise = window.api.invoke('firewall:rules');
+      const hygienePromise = window.api.invoke('network-alerts:status').catch(() => null);
       const profiles = await profilesPromise;
       const rules = await rulesPromise;
+      this._hygieneStatus = await hygienePromise;
       const settings = await Api.getSettings();
       const showPerimeterMap = settings.features.networkPerimeterMap !== false;
 
       let html = '';
       html += `<div id="firewallSummary">${this._renderSummaryHtml(profiles, rules, t)}</div>`;
+      html += `<div id="firewallHygiene">${this._renderHygieneHtml(this._hygieneStatus, t)}</div>`;
 
       if (showPerimeterMap) html += this._renderPerimeterHtml(t);
       else {
@@ -65,6 +80,8 @@ window.Pages['firewall'] = {
         });
       }
 
+      this._wireHygiene(container, t);
+      this._wireAppRulePanel(container, t);
       if (showPerimeterMap) await this._initPerimeter(container);
       await this._initRuleList(container);
       this._wireRuleBulkBar(container, t);
@@ -78,15 +95,10 @@ window.Pages['firewall'] = {
         this._toggleProfile(container, name, enabled, t);
       });
 
-      if (this._summaryTimer) clearInterval(this._summaryTimer);
-      this._summaryTimer = setInterval(() => {
-        if (!document.body.contains(container)) {
-          clearInterval(this._summaryTimer);
-          this._summaryTimer = null;
-          return;
-        }
-        this._refreshSummary(container, t);
-      }, this.REFRESH_INTERVAL_MS);
+    this._activeContainer = container;
+    this._hidden = Boolean(typeof document !== 'undefined' && document.hidden);
+    this._bindVisibility(container, t);
+    this._startSummaryTimer(container, t);
 
     } catch (e) {
       content.innerHTML = `<div class="empty-state">${escapeHtml(t('firewall.error', { error: e.message }))}</div>`;
@@ -252,6 +264,32 @@ window.Pages['firewall'] = {
               style="min-width:240px; padding:8px 12px; border-radius:8px; border:1px solid var(--glass-border); background:var(--bg-surface); color:var(--text-main);" />
           </div>
         </div>
+        <div id="appRulePanel" class="fw-app-rule-panel">
+          <div class="fw-app-rule-head">
+            <span class="fw-app-rule-title">${escapeHtml(t('firewall.appRule.title'))}</span>
+          </div>
+          <div class="fw-app-rule-controls">
+            <input type="text" id="appRulePathInput" class="fw-app-rule-input" placeholder="${escapeHtml(t('firewall.appRule.pathPlaceholder'))}" />
+            <label class="fw-inline-label">
+              <span>${escapeHtml(t('firewall.appRule.actionLabel'))}</span>
+              <select id="appRuleActionSelect" class="fw-inline-select">
+                <option value="Block">${escapeHtml(t('firewall.ruleActionBlock'))}</option>
+                <option value="Allow">${escapeHtml(t('firewall.ruleActionAllow'))}</option>
+              </select>
+            </label>
+            <label class="fw-inline-label">
+              <span>${escapeHtml(t('firewall.appRule.directionLabel'))}</span>
+              <select id="appRuleDirectionSelect" class="fw-inline-select">
+                <option value="Both">${escapeHtml(t('firewall.appRule.directionBoth'))}</option>
+                <option value="Outbound">${escapeHtml(t('firewall.ruleDirectionOutbound'))}</option>
+                <option value="Inbound">${escapeHtml(t('firewall.ruleDirectionInbound'))}</option>
+              </select>
+            </label>
+            <button type="button" class="btn btn-sm" id="appRulePreviewBtn">${escapeHtml(t('firewall.appRule.preview'))}</button>
+          </div>
+          <div id="appRulePreviewContainer">${this._renderAppRulePreviewHtml(t)}</div>
+          <div id="appRuleNoticeContainer">${this._renderAppRuleNoticeHtml(t)}</div>
+        </div>
         <div id="ruleBulkBar" style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; padding:10px 12px; margin-bottom:10px; background:var(--bg-surface-hover); border-radius:8px;">
           <label style="display:flex; align-items:center; gap:6px; font-size:0.8rem; color:var(--text-dim); cursor:pointer;">
             <input type="checkbox" id="ruleSelectAll" /> <span>${escapeHtml(t('firewall.selectAll'))}</span>
@@ -290,6 +328,370 @@ window.Pages['firewall'] = {
     }
   },
 
+  _attributionLabel(attribution, t) {
+    const tier = attribution && attribution.tier;
+    if (tier === 'windows-maintenance') return t('firewall.attribution.windowsComponent');
+    if (tier === 'third-party-utility') return t('firewall.attribution.thirdParty');
+    return t('firewall.attribution.unverified');
+  },
+
+  _formatLocalExpiry(untilMs) {
+    if (!Number.isFinite(Number(untilMs))) return '';
+    try {
+      return new Date(Number(untilMs)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch (_) {
+      return new Date(Number(untilMs)).toISOString();
+    }
+  },
+
+  _formatRemaining(remainingMs, t) {
+    const totalSec = Math.max(0, Math.ceil((Number(remainingMs) || 0) / 1000));
+    if (totalSec < 60) return t('firewall.perimeterDurationSeconds', { count: totalSec });
+    const mins = Math.ceil(totalSec / 60);
+    return t('firewall.hygiene.windowMinutes', { count: mins });
+  },
+
+  _renderHygieneHtml(status, t) {
+    const st = status || { running: false, coalesceWindowMinutes: 5, coalescedTotal: 0, snooze: { active: false }, recentHits: [] };
+    const snooze = st.snooze && st.snooze.active ? st.snooze : null;
+    const windowMins = Number(st.coalesceWindowMinutes) || 5;
+    const windowOptions = [1, 5, 15, 30, 60];
+    const snoozeOptions = [15, 30, 60, 120];
+    const hits = Array.isArray(st.recentHits) ? st.recentHits : [];
+
+    let bannerHtml = '';
+    if (snooze) {
+      const expiryLabel = this._formatLocalExpiry(snooze.until);
+      const remainingLabel = this._formatRemaining(snooze.remainingMs, t);
+      const suppressed = Number(snooze.suppressedCount) || 0;
+      bannerHtml = `
+        <div class="fw-snooze-banner is-active" role="status">
+          <div class="fw-snooze-banner-text">
+            <strong>${escapeHtml(t('firewall.snooze.activeBanner', { time: expiryLabel, remaining: remainingLabel }))}</strong>
+            ${suppressed > 0 ? `<span class="fw-snooze-suppressed">${escapeHtml(t('firewall.snooze.suppressedCount', { count: suppressed }))}</span>` : ''}
+          </div>
+          <button type="button" class="btn btn-sm" id="snoozeResumeBtn">${escapeHtml(t('firewall.snooze.resume'))}</button>
+        </div>`;
+    } else if (st.privacyMode) {
+      bannerHtml = `<div class="fw-hygiene-note is-warn">${escapeHtml(t('firewall.hygiene.privacyPaused'))}</div>`;
+    } else if (!st.running) {
+      bannerHtml = `<div class="fw-hygiene-note">${escapeHtml(t('firewall.hygiene.monitorPaused'))}</div>`;
+    } else {
+      bannerHtml = `<div class="fw-hygiene-note is-ok">${escapeHtml(t('firewall.snooze.inactive'))}</div>`;
+    }
+
+    const hitsHtml = hits.length
+      ? hits.slice(0, 6).map((h) => {
+          const count = Math.max(1, Number(h.count) || 1);
+          const attr = h.attribution || null;
+          const attrLabel = this._attributionLabel(attr, t);
+          const sigText = attr && attr.signatureState
+            ? t('firewall.attribution.signature', { status: attr.signatureState })
+            : '';
+          const riskText = attr && attr.riskLevel
+            ? t('firewall.attribution.risk', { level: attr.riskLevel })
+            : '';
+          const seenTime = this._formatLocalExpiry(Date.parse(h.lastSeen || h.at || ''));
+          return `
+            <div class="fw-hygiene-hit" data-hygiene-key="${escapeHtml(h.key || '')}">
+              <div class="fw-hygiene-hit-main">
+                <div class="fw-hygiene-hit-line">
+                  <strong>${escapeHtml(h.processName || t('network.unknownProcess'))}</strong>
+                  <span class="fw-mono">${escapeHtml(h.remoteAddress || '')}${h.remotePort ? `:${escapeHtml(h.remotePort)}` : ''}</span>
+                  <span class="log-tag info">${escapeHtml(attrLabel)}</span>
+                  ${count > 1 ? `<span class="log-tag fw-coalesce-badge">${escapeHtml(t('firewall.hygiene.retryCount', { count }))}</span>` : ''}
+                  ${h.suppressed ? `<span class="log-tag fw-snooze-badge">${escapeHtml(t('network.alert.suppressedBadge'))}</span>` : ''}
+                </div>
+                <div class="fw-hygiene-hit-meta">
+                  ${escapeHtml([
+                    t('network.alertPidState', { pid: h.pid || 'n/a', state: h.state || '' }),
+                    sigText,
+                    riskText,
+                    seenTime ? t('firewall.hygiene.lastSeen', { time: seenTime }) : ''
+                  ].filter(Boolean).join(' · '))}
+                </div>
+              </div>
+              <div class="fw-hygiene-hit-actions">
+                ${h.exePath ? `<button type="button" class="btn btn-sm" data-hygiene-block-exe="${escapeHtml(h.exePath)}" data-hygiene-proc="${escapeHtml(h.processName || '')}">${escapeHtml(t('firewall.blockApp'))}</button>` : ''}
+                <button type="button" class="btn btn-sm" data-hygiene-ignore="${escapeHtml(h.key || '')}">${escapeHtml(t('network.alertIgnore'))}</button>
+              </div>
+            </div>`;
+        }).join('')
+      : `<div class="fw-hygiene-empty">${escapeHtml(t('firewall.hygiene.noAlerts'))}</div>`;
+
+    return `
+      <section class="card fw-hygiene-card" aria-label="${escapeHtml(t('firewall.hygiene.title'))}">
+        <div class="fw-hygiene-header">
+          <div>
+            <h3 class="fw-hygiene-title">${escapeHtml(t('firewall.hygiene.title'))}</h3>
+            <p class="fw-hygiene-subtitle">${escapeHtml(t('firewall.hygiene.subtitle'))}</p>
+          </div>
+          <div class="fw-hygiene-stats">
+            <span class="fw-hygiene-pill">${escapeHtml(t('firewall.hygiene.coalescedTotal', { count: Number(st.coalescedTotal) || 0 }))}</span>
+            <label class="fw-inline-label">
+              <span>${escapeHtml(t('firewall.hygiene.windowLabel'))}</span>
+              <select id="alertCoalesceWindowSelect" class="fw-inline-select">
+                ${windowOptions.map((mins) => `<option value="${mins}" ${mins === windowMins ? 'selected' : ''}>${escapeHtml(t('firewall.hygiene.windowMinutes', { count: mins }))}</option>`).join('')}
+              </select>
+            </label>
+          </div>
+        </div>
+        ${bannerHtml}
+        ${this._hygieneNotice ? `<div class="fw-hygiene-notice" role="status">${escapeHtml(this._hygieneNotice)}</div>` : ''}
+        <div class="fw-snooze-controls">
+          <span class="fw-snooze-label">${escapeHtml(t('firewall.snooze.title'))}</span>
+          <label class="fw-inline-label">
+            <span>${escapeHtml(t('firewall.snooze.durationLabel'))}</span>
+            <select id="snoozeDurationSelect" class="fw-inline-select">
+              ${snoozeOptions.map((mins) => `<option value="${mins}" ${mins === 60 ? 'selected' : ''}>${escapeHtml(t('firewall.hygiene.windowMinutes', { count: mins }))}</option>`).join('')}
+            </select>
+          </label>
+          <label class="fw-snooze-optin">
+            <input type="checkbox" id="snoozeSwitchGaming" />
+            <span>${escapeHtml(t('firewall.snooze.switchGaming'))}</span>
+          </label>
+          <button type="button" class="btn btn-sm" id="snoozeStartBtn">${escapeHtml(t('firewall.snooze.start'))}</button>
+        </div>
+        <div class="fw-hygiene-hits">${hitsHtml}</div>
+      </section>`;
+  },
+
+  _renderAppRulePreviewHtml(t) {
+    const preview = this._appRulePreview;
+    if (!preview) return '';
+    if (preview.error) {
+      return `<div class="fw-app-rule-error" role="alert">${escapeHtml(preview.error)}</div>`;
+    }
+    const rulesList = (preview.rules || []).map((r) => (
+      `<li><span class="fw-mono">${escapeHtml(r.name)}</span> — ${escapeHtml(r.direction)} · ${escapeHtml(r.action)}${r.exists ? ` (${escapeHtml(t('firewall.appRule.existsWarning'))})` : ''}</li>`
+    )).join('');
+    return `
+      <div class="fw-app-rule-preview">
+        <div class="fw-app-rule-preview-title">${escapeHtml(t('firewall.appRule.previewTitle'))}</div>
+        <div class="fw-mono fw-app-rule-path">${escapeHtml(preview.program)}</div>
+        <div class="fw-app-rule-names-label">${escapeHtml(t('firewall.appRule.ruleNamePreview'))}</div>
+        <ul class="fw-app-rule-list">${rulesList}</ul>
+        ${preview.systemPathCaution ? `<div class="fw-hygiene-note is-warn">${escapeHtml(t('firewall.appRule.systemCaution'))}</div>` : ''}
+        ${preview.hasConflicts ? `<div class="fw-hygiene-note is-warn">${escapeHtml(t('firewall.appRule.existsWarning'))}</div>` : ''}
+        <div class="fw-app-rule-preview-actions">
+          <button type="button" class="btn btn-sm btn-primary" id="appRuleConfirmBtn" ${preview.hasConflicts ? 'disabled' : ''}>${escapeHtml(t('firewall.appRule.confirmCreate'))}</button>
+          <button type="button" class="btn btn-sm btn-ghost" id="appRuleCancelBtn">${escapeHtml(t('firewall.appRule.cancel'))}</button>
+        </div>
+      </div>`;
+  },
+
+  _renderAppRuleNoticeHtml(t) {
+    const notice = this._appRuleNotice;
+    if (!notice) return '';
+    const hasUndo = Array.isArray(this._lastCreatedRollback) && this._lastCreatedRollback.length > 0;
+    return `
+      <div class="fw-app-rule-notice ${notice.isError ? 'is-error' : ''}" role="status">
+        <span>${escapeHtml(notice.text)}</span>
+        ${hasUndo ? `<button type="button" class="btn btn-sm" id="appRuleUndoBtn">${escapeHtml(t('firewall.appRule.undo'))}</button>` : ''}
+      </div>`;
+  },
+
+  _wireHygiene(container, t) {
+    const host = container.querySelector('#firewallHygiene');
+    if (!host) return;
+    const winSelect = host.querySelector('#alertCoalesceWindowSelect');
+    if (winSelect) {
+      winSelect.addEventListener('change', async () => {
+        try {
+          await window.api.invoke('network-alerts:setWindow', Number(winSelect.value));
+          this._hygieneNotice = '';
+          await this._refreshHygiene(container, t);
+        } catch (e) {
+          this._hygieneNotice = this._friendlyError(e, t('common.error'));
+          this._renderHygieneInto(container, t);
+        }
+      });
+    }
+    const startBtn = host.querySelector('#snoozeStartBtn');
+    if (startBtn) {
+      startBtn.addEventListener('click', async () => {
+        const minsEl = host.querySelector('#snoozeDurationSelect');
+        const gamingEl = host.querySelector('#snoozeSwitchGaming');
+        try {
+          await window.api.invoke('network-alerts:snooze', {
+            minutes: Number(minsEl && minsEl.value) || 60,
+            reason: gamingEl && gamingEl.checked ? 'gaming' : 'focus',
+            switchToGaming: Boolean(gamingEl && gamingEl.checked)
+          });
+          this._hygieneNotice = '';
+          await this._refreshHygiene(container, t);
+        } catch (e) {
+          this._hygieneNotice = this._friendlyError(e, t('common.error'));
+          this._renderHygieneInto(container, t);
+        }
+      });
+    }
+    const resumeBtn = host.querySelector('#snoozeResumeBtn');
+    if (resumeBtn) {
+      resumeBtn.addEventListener('click', async () => {
+        try {
+          const res = await window.api.invoke('network-alerts:clearSnooze', { restorePowerMode: true });
+          const modeLabel = res && res.restoredMode
+            ? t(`settings.performanceMode.${res.restoredMode}.name`)
+            : '';
+          this._hygieneNotice = res && res.powerModeRestored && res.restoredMode
+            ? t('firewall.snooze.powerRestored', { mode: modeLabel !== `settings.performanceMode.${res.restoredMode}.name` ? modeLabel : res.restoredMode })
+            : '';
+          await this._refreshHygiene(container, t);
+        } catch (e) {
+          this._hygieneNotice = this._friendlyError(e, t('common.error'));
+          this._renderHygieneInto(container, t);
+        }
+      });
+    }
+    host.querySelectorAll('[data-hygiene-ignore]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await window.api.invoke('network-alerts:ignore', btn.getAttribute('data-hygiene-ignore'));
+          await this._refreshHygiene(container, t);
+        } catch (e) {
+          this._hygieneNotice = this._friendlyError(e, t('common.error'));
+          this._renderHygieneInto(container, t);
+        }
+      });
+    });
+    host.querySelectorAll('[data-hygiene-block-exe]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const exePath = btn.getAttribute('data-hygiene-block-exe');
+        const procName = btn.getAttribute('data-hygiene-proc') || '';
+        this._openAppRulePreview(container, { program: exePath, action: 'Block', direction: 'Both', processName: procName }, t);
+      });
+    });
+  },
+
+  _renderHygieneInto(container, t) {
+    const host = container.querySelector('#firewallHygiene');
+    if (!host) return;
+    host.innerHTML = this._renderHygieneHtml(this._hygieneStatus, t);
+    this._wireHygiene(container, t);
+  },
+
+  async _refreshHygiene(container, t) {
+    const host = container.querySelector('#firewallHygiene');
+    if (!host) return;
+    try {
+      this._hygieneStatus = await window.api.invoke('network-alerts:status');
+      this._renderHygieneInto(container, t);
+    } catch (_) {}
+  },
+
+  _wireAppRulePanel(container, t) {
+    const previewBtn = container.querySelector('#appRulePreviewBtn');
+    if (previewBtn) {
+      previewBtn.addEventListener('click', () => {
+        const pathInput = container.querySelector('#appRulePathInput');
+        const actionSelect = container.querySelector('#appRuleActionSelect');
+        const dirSelect = container.querySelector('#appRuleDirectionSelect');
+        this._openAppRulePreview(container, {
+          program: pathInput ? pathInput.value.trim() : '',
+          action: actionSelect ? actionSelect.value : 'Block',
+          direction: dirSelect ? dirSelect.value : 'Both'
+        }, t);
+      });
+    }
+    this._wireAppRuleDynamicActions(container, t);
+  },
+
+  _wireAppRuleDynamicActions(container, t) {
+    const confirmBtn = container.querySelector('#appRuleConfirmBtn');
+    if (confirmBtn && this._appRulePreview && !this._appRulePreview.error) {
+      confirmBtn.addEventListener('click', async () => {
+        const preview = this._appRulePreview;
+        confirmBtn.disabled = true;
+        try {
+          const res = await window.api.invoke('firewall:createAppRule', {
+            program: preview.program,
+            action: preview.action,
+            direction: preview.direction,
+            processName: preview.label
+          });
+          this._appRulePreview = null;
+          this._lastCreatedRollback = Array.isArray(res && res.rollbackNames) ? res.rollbackNames : [];
+          this._appRuleNotice = {
+            isError: false,
+            text: t('firewall.appRule.createdBanner', {
+              count: this._lastCreatedRollback.length,
+              path: res.program || preview.program
+            })
+          };
+          this._updateAppRuleContainers(container, t);
+          await this._initRuleList(container);
+          this._refreshSummary(container, t);
+        } catch (e) {
+          this._appRulePreview = null;
+          this._lastCreatedRollback = null;
+          this._appRuleNotice = { isError: true, text: this._friendlyError(e, t('firewall.failedCreateRule')) };
+          this._updateAppRuleContainers(container, t);
+        }
+      });
+    }
+    const cancelBtn = container.querySelector('#appRuleCancelBtn');
+    if (cancelBtn) {
+      cancelBtn.addEventListener('click', () => {
+        this._appRulePreview = null;
+        this._updateAppRuleContainers(container, t);
+      });
+    }
+    const undoBtn = container.querySelector('#appRuleUndoBtn');
+    if (undoBtn && Array.isArray(this._lastCreatedRollback) && this._lastCreatedRollback.length) {
+      undoBtn.addEventListener('click', async () => {
+        const names = this._lastCreatedRollback.slice();
+        undoBtn.disabled = true;
+        try {
+          await window.api.invoke('firewall:deleteRules', names);
+          this._lastCreatedRollback = null;
+          this._appRuleNotice = { isError: false, text: t('firewall.appRule.undone') };
+          this._updateAppRuleContainers(container, t);
+          await this._initRuleList(container);
+          this._refreshSummary(container, t);
+        } catch (e) {
+          this._appRuleNotice = { isError: true, text: this._friendlyError(e, t('firewall.failedDeleteRule')) };
+          this._updateAppRuleContainers(container, t);
+        }
+      });
+    }
+  },
+
+  _updateAppRuleContainers(container, t) {
+    const previewBox = container.querySelector('#appRulePreviewContainer');
+    const noticeBox = container.querySelector('#appRuleNoticeContainer');
+    if (previewBox) previewBox.innerHTML = this._renderAppRulePreviewHtml(t);
+    if (noticeBox) noticeBox.innerHTML = this._renderAppRuleNoticeHtml(t);
+    this._wireAppRuleDynamicActions(container, t);
+  },
+
+  async _openAppRulePreview(container, spec, t) {
+    const pathInput = container.querySelector('#appRulePathInput');
+    const actionSelect = container.querySelector('#appRuleActionSelect');
+    const dirSelect = container.querySelector('#appRuleDirectionSelect');
+    if (pathInput) pathInput.value = spec.program || '';
+    if (actionSelect && spec.action) actionSelect.value = spec.action;
+    if (dirSelect && spec.direction) dirSelect.value = spec.direction;
+
+    this._appRuleNotice = null;
+    try {
+      const preview = await window.api.invoke('firewall:previewAppRule', {
+        program: spec.program || '',
+        action: spec.action || 'Block',
+        direction: spec.direction || 'Both',
+        processName: spec.processName || undefined
+      });
+      this._appRulePreview = preview;
+    } catch (e) {
+      this._appRulePreview = { error: this._friendlyError(e, t('firewall.appRule.invalidPath')) };
+    }
+    this._updateAppRuleContainers(container, t);
+    const panel = container.querySelector('#appRulePanel');
+    if (panel && typeof panel.scrollIntoView === 'function') {
+      panel.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  },
+
   async _refreshSummary(container, t) {
     const summaryEl = container.querySelector('#firewallSummary');
     if (!summaryEl) return;
@@ -299,6 +701,7 @@ window.Pages['firewall'] = {
         window.api.invoke('firewall:rules')
       ]);
       summaryEl.innerHTML = this._renderSummaryHtml(profiles, rules, t);
+      await this._refreshHygiene(container, t);
     } catch (e) {
       console.error('Firewall summary refresh failed:', e);
     }
@@ -666,20 +1069,7 @@ window.Pages['firewall'] = {
       });
     }
 
-    if (this._perimeterTimer) clearInterval(this._perimeterTimer);
-    this._perimeterTimer = setInterval(() => {
-      if (!document.body.contains(container)) {
-        clearInterval(this._perimeterTimer);
-        this._perimeterTimer = null;
-        if (this._particleRaf) cancelAnimationFrame(this._particleRaf);
-        return;
-      }
-      if (this._perimeterPolling) return;
-      this._perimeterPolling = true;
-      this._pollPerimeter(container).finally(() => {
-        this._perimeterPolling = false;
-      });
-    }, 6000);
+    this._startPerimeterTimer(container);
   },
 
   async _pollPerimeter(container) {
@@ -987,7 +1377,8 @@ window.Pages['firewall'] = {
     this._particleVisible = true;
 
     const loop = (t) => {
-      if (!document.body.contains(container)) {
+      if (!document.body.contains(container) || this._hidden || (typeof document !== 'undefined' && document.hidden)) {
+        this._particleRaf = null;
         return;
       }
       if (this._particleVisible && !document.hidden && (t - lastFrameTime) >= FRAME_INTERVAL_MS) {
@@ -1014,6 +1405,7 @@ window.Pages['firewall'] = {
     };
     this._particleRaf = requestAnimationFrame(loop);
 
+    if (this._hidden || (typeof document !== 'undefined' && document.hidden)) return;
     if (svg && 'IntersectionObserver' in window) {
       this._particleObserver = new IntersectionObserver((entries) => {
         for (const entry of entries) this._particleVisible = entry.isIntersecting;
@@ -1250,7 +1642,7 @@ window.Pages['firewall'] = {
     if (!proc) return null;
     const candidates = [
       'path', 'execPath', 'exe', 'exePath', 'filePath', 'fullPath', 'processPath', 'image', 'imagePath',
-      'ExecutablePath', 'FilePath', 'FullPath', 'ProcessPath', 'ImagePath', 'Path', 'CommandLine', 'commandLine'
+      'ExecutablePath', 'FilePath', 'FullPath', 'ProcessPath', 'ImagePath', 'Path'
     ];
     for (const key of candidates) {
       if (proc[key]) return proc[key];
@@ -1265,12 +1657,12 @@ window.Pages['firewall'] = {
       const proc = (processes || []).find((p) => String(p.pid ?? p.Pid ?? p.PID) === String(pid));
       const programPath = this._findProcessPath(proc);
       if (!programPath) { alert(t('firewall.noProcessPath')); return; }
-      if (!window.confirm(t('firewall.confirmBlockApp', { name: processName, path: programPath }))) return;
-      await window.api.invoke('firewall:createRule', { name: `Block App ${processName} (Out)`, direction: 'Outbound', action: 'Block', program: programPath });
-      await window.api.invoke('firewall:createRule', { name: `Block App ${processName} (In)`, direction: 'Inbound', action: 'Block', program: programPath });
-      alert(t('firewall.appBlocked'));
-      this._initRuleList(container);
-      this._refreshSummary(container);
+      await this._openAppRulePreview(container, {
+        program: programPath,
+        action: 'Block',
+        direction: 'Both',
+        processName
+      }, t);
     } catch (e) { alert(this._friendlyError(e, t('firewall.failedBlockApp'))); }
   },
 
@@ -1476,25 +1868,69 @@ window.Pages['firewall'] = {
     if (bulkClear) bulkClear.disabled = count === 0;
   },
 
-  async _initRuleList(container) {
-    const listEl = container.querySelector('#ruleListContainer');
+  _applyRuleFilters(container) {
+    const q = (this._ruleQuery || '').trim().toLowerCase();
+    const action = this._ruleActionFilter || 'all';
+    const direction = this._ruleDirectionFilter || 'all';
+    const list = Array.isArray(this._ruleCache) ? this._ruleCache : [];
+    const filtered = list.filter((r) => {
+      const matchesSearch = !q || (r.name || '').toLowerCase().includes(q) || (r.program || '').toLowerCase().includes(q) || (r.remoteAddress || '').toLowerCase().includes(q);
+      const matchesAction = action === 'all' || r.action === action;
+      const matchesDirection = direction === 'all' || r.direction === direction;
+      return matchesSearch && matchesAction && matchesDirection;
+    });
+    this._renderRuleList(container, filtered);
+  },
+
+  _unbindRuleFilterListeners() {
+    const els = this._ruleFilterEls;
+    const handlers = this._ruleFilterHandlers;
+    if (els && handlers) {
+      if (els.searchInput && handlers.onSearch) els.searchInput.removeEventListener('input', handlers.onSearch);
+      if (els.actionSelect && handlers.onAction) els.actionSelect.removeEventListener('change', handlers.onAction);
+      if (els.directionSelect && handlers.onDirection) els.directionSelect.removeEventListener('change', handlers.onDirection);
+    }
+    this._ruleFilterEls = null;
+    this._ruleFilterHandlers = null;
+  },
+
+  _bindRuleFilterListeners(container) {
     const searchInput = container.querySelector('#ruleSearchInput');
     const actionSelect = container.querySelector('#ruleActionFilter');
     const directionSelect = container.querySelector('#ruleDirectionFilter');
+    if (this._ruleFilterEls
+      && this._ruleFilterEls.searchInput === searchInput
+      && this._ruleFilterEls.actionSelect === actionSelect
+      && this._ruleFilterEls.directionSelect === directionSelect) {
+      return;
+    }
+    this._unbindRuleFilterListeners();
+    const handlers = {
+      onSearch: () => {
+        this._ruleQuery = searchInput ? searchInput.value : '';
+        this._applyRuleFilters(container);
+      },
+      onAction: () => {
+        this._ruleActionFilter = actionSelect ? actionSelect.value : 'all';
+        this._applyRuleFilters(container);
+      },
+      onDirection: () => {
+        this._ruleDirectionFilter = directionSelect ? directionSelect.value : 'all';
+        this._applyRuleFilters(container);
+      }
+    };
+    if (searchInput) searchInput.addEventListener('input', handlers.onSearch);
+    if (actionSelect) actionSelect.addEventListener('change', handlers.onAction);
+    if (directionSelect) directionSelect.addEventListener('change', handlers.onDirection);
+    this._ruleFilterEls = { searchInput, actionSelect, directionSelect };
+    this._ruleFilterHandlers = handlers;
+  },
+
+  async _initRuleList(container) {
+    const listEl = container.querySelector('#ruleListContainer');
     if (!listEl) return;
 
-    const applyFilters = () => {
-      const q = (this._ruleQuery || '').trim().toLowerCase();
-      const action = this._ruleActionFilter || 'all';
-      const direction = this._ruleDirectionFilter || 'all';
-      const filtered = this._ruleCache.filter((r) => {
-        const matchesSearch = !q || (r.name || '').toLowerCase().includes(q) || (r.program || '').toLowerCase().includes(q) || (r.remoteAddress || '').toLowerCase().includes(q);
-        const matchesAction = action === 'all' || r.action === action;
-        const matchesDirection = direction === 'all' || r.direction === direction;
-        return matchesSearch && matchesAction && matchesDirection;
-      });
-      this._renderRuleList(container, filtered);
-    };
+    this._bindRuleFilterListeners(container);
 
     try {
       this._ruleCache = (await window.api.invoke('firewall:listRules')) || [];
@@ -1502,28 +1938,9 @@ window.Pages['firewall'] = {
       for (const name of [...this._selectedRules]) {
         if (!known.has(name)) this._selectedRules.delete(name);
       }
-      applyFilters();
+      this._applyRuleFilters(container);
     } catch (e) {
       listEl.innerHTML = `<div class="empty-state">Error loading rules: ${escapeHtml(this._friendlyError(e, 'Unable to load rules.'))}</div>`;
-      return;
-    }
-    if (searchInput) {
-      searchInput.addEventListener('input', () => {
-        this._ruleQuery = searchInput.value;
-        applyFilters();
-      });
-    }
-    if (actionSelect) {
-      actionSelect.addEventListener('change', () => {
-        this._ruleActionFilter = actionSelect.value;
-        applyFilters();
-      });
-    }
-    if (directionSelect) {
-      directionSelect.addEventListener('change', () => {
-        this._ruleDirectionFilter = directionSelect.value;
-        applyFilters();
-      });
     }
   },
 
@@ -1584,22 +2001,107 @@ window.Pages['firewall'] = {
     });
   },
 
-  destroy() {
+  _stopTimers() {
     if (this._summaryTimer) clearInterval(this._summaryTimer);
     if (this._perimeterTimer) clearInterval(this._perimeterTimer);
     if (this._particleRaf) cancelAnimationFrame(this._particleRaf);
-    if (this._particleObserver) this._particleObserver.disconnect();
     this._summaryTimer = null;
     this._perimeterTimer = null;
     this._particleRaf = null;
+  },
+
+  _startSummaryTimer(container, t) {
+    if (this._summaryTimer) clearInterval(this._summaryTimer);
+    if (this._hidden || (typeof document !== 'undefined' && document.hidden)) return;
+    this._summaryTimer = setInterval(() => {
+      if (!document.body.contains(container) || this._hidden) {
+        if (this._summaryTimer) clearInterval(this._summaryTimer);
+        this._summaryTimer = null;
+        return;
+      }
+      this._refreshSummary(container, t);
+    }, this.REFRESH_INTERVAL_MS);
+  },
+
+  _startPerimeterTimer(container) {
+    if (this._perimeterTimer) clearInterval(this._perimeterTimer);
+    if (this._hidden || (typeof document !== 'undefined' && document.hidden)) return;
+    this._perimeterTimer = setInterval(() => {
+      if (!document.body.contains(container) || this._hidden) {
+        if (this._perimeterTimer) clearInterval(this._perimeterTimer);
+        this._perimeterTimer = null;
+        if (this._particleRaf) { cancelAnimationFrame(this._particleRaf); this._particleRaf = null; }
+        return;
+      }
+      if (this._perimeterPolling) return;
+      this._perimeterPolling = true;
+      this._pollPerimeter(container).finally(() => {
+        this._perimeterPolling = false;
+      });
+    }, 6000);
+  },
+
+  _handleVisibilityChange(hidden) {
+    if (hidden) {
+      this._hidden = true;
+      this._stopTimers();
+      return;
+    }
+    this._hidden = false;
+    if (this._activeContainer && document.body.contains(this._activeContainer)) {
+      const t = (key, vars) => window.I18n?.t(key, vars) ?? key;
+      this._startSummaryTimer(this._activeContainer, t);
+      if (this._activeContainer.querySelector('#perimeterSvg')) {
+        this._startPerimeterTimer(this._activeContainer);
+        this._startParticleLoop(this._activeContainer);
+      }
+    }
+  },
+
+  _bindVisibility() {
+    if (this._visHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this._visHandler);
+    }
+    if (this._visUnsub) {
+      try { this._visUnsub(); } catch (_) {}
+      this._visUnsub = null;
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      this._visHandler = () => this._handleVisibilityChange(Boolean(document.hidden));
+      document.addEventListener('visibilitychange', this._visHandler);
+    }
+    if (window.Api && typeof window.Api.onWindowVisibilityChanged === 'function') {
+      this._visUnsub = window.Api.onWindowVisibilityChanged((payload) => this._handleVisibilityChange(Boolean(payload?.hidden)));
+    }
+  },
+
+  destroy() {
+    this._stopTimers();
+    this._unbindRuleFilterListeners();
+    if (this._visHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this._visHandler);
+    }
+    this._visHandler = null;
+    if (this._visUnsub) {
+      try { this._visUnsub(); } catch (_) {}
+      this._visUnsub = null;
+    }
+    this._activeContainer = null;
+    this._hidden = false;
+    if (this._particleObserver) this._particleObserver.disconnect();
     this._particleObserver = null;
     this._perimeterPolling = false;
     this._perimeterNodes = new Map();
     this._perimeterNodeEls = new Map();
     this._perimeterActivity = new Map();
-this._perimeterConnToGroup = new Map();
+    this._perimeterConnToGroup = new Map();
     this._selectedKey = null;
     this._lastConnections = [];
     this._selectedRules = new Set();
+    this._hygieneStatus = null;
+    this._hygieneNotice = '';
+    this._appRulePreview = null;
+    this._appRuleNotice = null;
+    this._lastCreatedRollback = null;
   }
 };

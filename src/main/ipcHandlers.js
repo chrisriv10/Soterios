@@ -26,6 +26,7 @@ function registerIpcHandlers(mainWindow, services) {
     processInspector: services.processInspector,
     processService: services.processService,
     processReputation: services.processReputation,
+    spikeForensics: services.spikeForensics,
     db: services.db,
   };
 
@@ -66,6 +67,9 @@ function registerIpcHandlers(mainWindow, services) {
     stopNetworkStatsTimer: services.stopNetworkStatsTimer,
     emergencyLockdown: services.emergencyLockdown,
     vpnManager: services.vpnManager,
+    systemRestoreManager: services.systemRestoreManager,
+    sampleThermal: services.sampleThermal,
+    sampleDiskHealth: services.sampleDiskHealth,
   };
 
   const servicesForAi = {

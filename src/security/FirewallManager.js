@@ -1,6 +1,7 @@
 const logger = require('../utils/logger');
 const { execFile } = require('child_process');
 const net = require('node:net');
+const path = require('node:path');
 const util = require('util');
 const execFilePromise = util.promisify(execFile);
 
@@ -8,6 +9,56 @@ const execFilePromise = util.promisify(execFile);
 // (delete, enable/disable) are restricted to rules carrying this prefix so a
 // stray click can never touch a built-in Windows rule.
 const APP_RULE_PREFIX = 'Soterios - ';
+const UNSAFE_PROGRAM_CHARS_RE = /[\0\r\n"'*?[\]()|^${};&<>`]/;
+const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:[\\/]/;
+
+function validateExecutablePath(program) {
+  if (typeof program !== 'string') {
+    throw new Error('An executable path is required.');
+  }
+  const trimmed = program.trim();
+  if (!trimmed) {
+    throw new Error('An executable path is required.');
+  }
+  if (UNSAFE_PROGRAM_CHARS_RE.test(trimmed)) {
+    throw new Error('Executable path cannot contain wildcards, quotes, regex syntax, or shell characters.');
+  }
+  if (!WINDOWS_DRIVE_PATH_RE.test(trimmed)) {
+    throw new Error('Executable path must be an absolute local Windows path ending in .exe.');
+  }
+  const rawSegments = trimmed.split(/[\\/]+/);
+  if (rawSegments.some((seg) => seg === '.' || seg === '..')) {
+    throw new Error('Executable path cannot contain relative traversal segments.');
+  }
+  const normalized = path.win32.normalize(trimmed);
+  if (normalized.endsWith('\\') || !/\.exe$/i.test(normalized)) {
+    throw new Error('Rule target must be a single .exe file with no arguments.');
+  }
+  return normalized;
+}
+
+function isSystemExecutablePath(exePath) {
+  if (!exePath || typeof exePath !== 'string') return false;
+  const { isWindowsSystemPath } = require('../scripts/safeScripts/disableSafetyGuidance');
+  if (isWindowsSystemPath(exePath)) return true;
+  const lower = exePath.trim().toLowerCase().replace(/\//g, '\\');
+  return (
+    lower.startsWith('c:\\programdata\\microsoft\\windows defender\\platform\\') ||
+    lower.startsWith('c:\\program files\\windows defender\\') ||
+    lower.startsWith('c:\\program files (x86)\\windows defender\\') ||
+    lower.startsWith('c:\\windows\\servicing\\') ||
+    lower.startsWith('c:\\windows\\winsxs\\') ||
+    lower === 'c:\\windows\\explorer.exe'
+  );
+}
+
+function sanitizeRuleLabel(value, fallbackExe) {
+  let label = String(value || '').trim();
+  if (!label) label = path.win32.basename(fallbackExe);
+  label = label.replace(/^Soterios\s*-\s*/i, '').replace(/\s*\((?:In|Out)\)\s*$/i, '').trim();
+  label = label.replace(/[\r\n\0]+/g, ' ').slice(0, 120).trim();
+  return label || path.win32.basename(fallbackExe);
+}
 
 function psEscape(value) {
   // Escape for embedding inside a single-quoted PowerShell string.
@@ -116,45 +167,49 @@ class FirewallManager {
     }
   }
 
+  async _fetchRulesRaw() {
+    const command = [
+      '$rules = Get-NetFirewallRule -PolicyStore ActiveStore;',
+      // Filter enumeration can be access-denied for a standard user even
+      // though basic rule enumeration is allowed. Preserve the basic list.
+      '$appFilters = @{}; try { Get-NetFirewallApplicationFilter -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $appFilters[$_.InstanceID] = $_ } } catch {};',
+      '$portFilters = @{}; try { Get-NetFirewallPortFilter -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $portFilters[$_.InstanceID] = $_ } } catch {};',
+      '$addrFilters = @{}; try { Get-NetFirewallAddressFilter -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $addrFilters[$_.InstanceID] = $_ } } catch {};',
+      '$out = foreach ($r in $rules) {',
+      '  $app = $appFilters[$r.InstanceID]; $port = $portFilters[$r.InstanceID]; $addr = $addrFilters[$r.InstanceID];',
+      '  [PSCustomObject]@{',
+      '    Name = $r.DisplayName; Direction = $r.Direction.ToString(); Action = $r.Action.ToString();',
+      '    Enabled = $r.Enabled.ToString(); Profile = $r.Profile.ToString();',
+      '    Program = if ($app) { $app.Program } else { $null };',
+      '    Protocol = if ($port) { $port.Protocol } else { $null };',
+      '    LocalPort = if ($port) { $port.LocalPort -join "," } else { $null };',
+      '    RemotePort = if ($port) { $port.RemotePort -join "," } else { $null };',
+      '    RemoteAddress = if ($addr) { $addr.RemoteAddress -join "," } else { $null };',
+      '  }',
+      '}',
+      '$out | ConvertTo-Json -Compress'
+    ].join(' ');
+    const stdout = await this.runPowerShell(command);
+    let rules = JSON.parse(stdout || '[]');
+    if (!Array.isArray(rules)) rules = [rules];
+    return rules.map((r) => ({
+      name: r.Name,
+      direction: r.Direction,
+      action: r.Action,
+      enabled: r.Enabled === 'True',
+      profile: r.Profile,
+      program: r.Program || null,
+      protocol: r.Protocol || null,
+      localPort: r.LocalPort || null,
+      remotePort: r.RemotePort || null,
+      remoteAddress: r.RemoteAddress || null,
+      managedByApp: typeof r.Name === 'string' && r.Name.startsWith(APP_RULE_PREFIX)
+    }));
+  }
+
   async listRules() {
     try {
-      const command = [
-        '$rules = Get-NetFirewallRule -PolicyStore ActiveStore;',
-        // Filter enumeration can be access-denied for a standard user even
-        // though basic rule enumeration is allowed. Preserve the basic list.
-        '$appFilters = @{}; try { Get-NetFirewallApplicationFilter -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $appFilters[$_.InstanceID] = $_ } } catch {};',
-        '$portFilters = @{}; try { Get-NetFirewallPortFilter -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $portFilters[$_.InstanceID] = $_ } } catch {};',
-        '$addrFilters = @{}; try { Get-NetFirewallAddressFilter -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $addrFilters[$_.InstanceID] = $_ } } catch {};',
-        '$out = foreach ($r in $rules) {',
-        '  $app = $appFilters[$r.InstanceID]; $port = $portFilters[$r.InstanceID]; $addr = $addrFilters[$r.InstanceID];',
-        '  [PSCustomObject]@{',
-        '    Name = $r.DisplayName; Direction = $r.Direction.ToString(); Action = $r.Action.ToString();',
-        '    Enabled = $r.Enabled.ToString(); Profile = $r.Profile.ToString();',
-        '    Program = if ($app) { $app.Program } else { $null };',
-        '    Protocol = if ($port) { $port.Protocol } else { $null };',
-        '    LocalPort = if ($port) { $port.LocalPort -join "," } else { $null };',
-        '    RemotePort = if ($port) { $port.RemotePort -join "," } else { $null };',
-        '    RemoteAddress = if ($addr) { $addr.RemoteAddress -join "," } else { $null };',
-        '  }',
-        '}',
-        '$out | ConvertTo-Json -Compress'
-      ].join(' ');
-      const stdout = await this.runPowerShell(command);
-      let rules = JSON.parse(stdout || '[]');
-      if (!Array.isArray(rules)) rules = [rules];
-      return rules.map((r) => ({
-        name: r.Name,
-        direction: r.Direction,
-        action: r.Action,
-        enabled: r.Enabled === 'True',
-        profile: r.Profile,
-        program: r.Program || null,
-        protocol: r.Protocol || null,
-        localPort: r.LocalPort || null,
-        remotePort: r.RemotePort || null,
-        remoteAddress: r.RemoteAddress || null,
-        managedByApp: typeof r.Name === 'string' && r.Name.startsWith(APP_RULE_PREFIX)
-      }));
+      return await this._fetchRulesRaw();
     } catch (e) {
       logger.error('Failed to list firewall rules', e);
       return [];
@@ -197,7 +252,10 @@ class FirewallManager {
       }
       parts.push(`-LocalPort ${port}`);
     }
-    if (program) parts.push(`-Program '${psEscape(program)}'`);
+    if (program != null && program !== '') {
+      const validatedProgram = validateExecutablePath(program);
+      parts.push(`-Program '${psEscape(validatedProgram)}'`);
+    }
 
     try {
       await this.runPowerShell(`New-NetFirewallRule ${parts.join(' ')} | Out-Null`);
@@ -205,6 +263,104 @@ class FirewallManager {
       throw friendlyFirewallError(e, 'Could not create the firewall rule.');
     }
     return { success: true, name: fullName };
+  }
+
+  async previewAppRule(spec = {}) {
+    const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : {};
+    const validatedProgram = validateExecutablePath(safeSpec.program);
+    const action = safeSpec.action === 'Allow' ? 'Allow' : (safeSpec.action === 'Block' ? 'Block' : null);
+    if (!action) throw new Error('Action must be Allow or Block.');
+    const direction = ['Outbound', 'Inbound', 'Both'].includes(safeSpec.direction) ? safeSpec.direction : null;
+    if (!direction) throw new Error('Direction must be Outbound, Inbound, or Both.');
+
+    const label = sanitizeRuleLabel(safeSpec.name || safeSpec.processName, validatedProgram);
+    const directions = direction === 'Both' ? ['Outbound', 'Inbound'] : [direction];
+    let existingNames = new Set();
+    let existingKnown = true;
+    try {
+      const existing = this.listRules === FirewallManager.prototype.listRules
+        ? await this._fetchRulesRaw()
+        : await this.listRules();
+      existingNames = new Set(
+        (existing || [])
+          .filter((r) => r && typeof r.name === 'string')
+          .map((r) => r.name.toLowerCase())
+      );
+    } catch (_) {
+      existingKnown = false;
+    }
+
+    const rules = directions.map((dir) => {
+      const suffix = dir === 'Inbound' ? 'In' : 'Out';
+      const name = `${APP_RULE_PREFIX}${action} App ${label} (${suffix})`;
+      return {
+        name,
+        direction: dir,
+        action,
+        program: validatedProgram,
+        exists: existingNames.has(name.toLowerCase())
+      };
+    });
+
+    return {
+      program: validatedProgram,
+      label,
+      action,
+      direction,
+      rules,
+      systemPathCaution: isSystemExecutablePath(validatedProgram),
+      hasConflicts: rules.some((r) => r.exists),
+      existingKnown
+    };
+  }
+
+  async createAppRule(spec = {}) {
+    const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : {};
+    const preview = await this.previewAppRule(safeSpec);
+    if (preview.hasConflicts) {
+      const conflicting = preview.rules.filter((r) => r.exists).map((r) => r.name);
+      throw new Error(`Rule already exists: ${conflicting.join(', ')}`);
+    }
+
+    const createdNow = [];
+    for (const rule of preview.rules) {
+      try {
+        const res = await this.createRule({
+          name: rule.name,
+          direction: rule.direction,
+          action: rule.action,
+          program: rule.program
+        });
+        createdNow.push((res && res.name) || rule.name);
+      } catch (createErr) {
+        const rollbackFailed = [];
+        for (const createdName of createdNow.slice().reverse()) {
+          try {
+            await this.deleteRule(createdName);
+          } catch (rbErr) {
+            rollbackFailed.push({ name: createdName, error: rbErr.message || String(rbErr) });
+          }
+        }
+        const detail = createErr.message || String(createErr);
+        if (rollbackFailed.length) {
+          throw new Error(
+            `Failed to create rule "${rule.name}": ${detail}. Partial rollback failed for: ${rollbackFailed.map((f) => f.name).join(', ')}.`
+          );
+        }
+        throw new Error(`Failed to create rule "${rule.name}": ${detail}`);
+      }
+    }
+
+    return {
+      success: true,
+      program: preview.program,
+      label: preview.label,
+      action: preview.action,
+      direction: preview.direction,
+      rules: createdNow.slice(),
+      rollbackNames: createdNow.slice(),
+      systemPathCaution: preview.systemPathCaution
+    };
   }
 
   async deleteRule(name) {
@@ -499,3 +655,5 @@ class FirewallManager {
 
 module.exports = FirewallManager;
 module.exports.APP_RULE_PREFIX = APP_RULE_PREFIX;
+module.exports.validateExecutablePath = validateExecutablePath;
+module.exports.isSystemExecutablePath = isSystemExecutablePath;

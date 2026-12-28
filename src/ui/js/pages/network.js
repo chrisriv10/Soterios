@@ -23,6 +23,11 @@ window.Pages['network'] = {
   _heatmapPan: { x: 0, y: 0 },
   _heatmapShowArcs: true,
   _heatmapPulseRaf: null,
+  _heatmapContentEl: null,
+  _activeContainer: null,
+  _hidden: false,
+  _visHandler: null,
+  _visUnsub: null,
   _heatmapDrag: null,
   _heatmapSuppressClick: false,
   _heatmapWindowMouseMove: null,
@@ -43,6 +48,9 @@ window.Pages['network'] = {
       cancelAnimationFrame(this._heatmapPulseRaf);
       this._heatmapPulseRaf = null;
     }
+    if (!content) return;
+    this._heatmapContentEl = content;
+    if (this._hidden || (typeof document !== 'undefined' && document.hidden)) return;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
     const dots = content.querySelectorAll('.heatmap-pulse-dot');
     if (!dots.length) return;
@@ -57,6 +65,10 @@ window.Pages['network'] = {
     }));
     const start = performance.now();
     const tick = (now) => {
+      if (this._hidden || (typeof document !== 'undefined' && document.hidden) || !content.isConnected) {
+        this._heatmapPulseRaf = null;
+        return;
+      }
       const elapsed = (now - start) / 1000;
       for (const it of items) {
         if (!it.el.isConnected) continue;
@@ -964,25 +976,10 @@ async _renderAsync(container, t) {
       });
     }
 
-    this._refreshTimer = setInterval(() => {
-      if (!document.body.contains(container)) {
-        clearInterval(this._refreshTimer);
-        this._refreshTimer = null;
-        return;
-      }
-      this.load(container, false);
-    }, this.REFRESH_INTERVAL_MS);
-
-    // Separate timer for traffic history chart (data updates every ~30s)
-    this._chartRefreshTimer = setInterval(() => {
-      if (!document.body.contains(container)) {
-        clearInterval(this._chartRefreshTimer);
-        this._chartRefreshTimer = null;
-        return;
-      }
-      const content = container.querySelector('#networkContent');
-if (content) this.paintHistoryChart(content).catch(() => {});
-    }, this.CHART_REFRESH_INTERVAL_MS);
+    this._activeContainer = container;
+    this._hidden = Boolean(typeof document !== 'undefined' && document.hidden);
+    this._bindVisibility();
+    this._startTimers(container);
   },
 
   async load(container, isInitial = false) {
@@ -2012,7 +2009,7 @@ async renderAlertHits(content) {
     } catch (_) {}
     const hits = status.recentHits || [];
 
-    const hitsKey = hits.map(h => h.key).join('|');
+    const hitsKey = hits.map((h) => `${h.key}:${h.count || 1}:${h.suppressed ? 1 : 0}`).join('|');
     if (this._lastAlertHitsKey === hitsKey && list.innerHTML && !list.classList.contains('empty-state')) {
       return;
     }
@@ -2035,15 +2032,30 @@ async renderAlertHits(content) {
       const alertType = h.classification === 'MALICIOUS' ? 'blockedIp' : 'suspiciousActivity';
       const alertTitle = t(`network.alert.${alertType}`);
       const alertDesc = t(`network.alert.${alertType}Desc`);
+      const count = Math.max(1, Number(h.count) || 1);
+      const tier = h.attribution && h.attribution.tier;
+      const attrLabel = tier === 'windows-maintenance'
+        ? t('firewall.attribution.windowsComponent')
+        : tier === 'third-party-utility'
+          ? t('firewall.attribution.thirdParty')
+          : t('firewall.attribution.unverified');
       
       return `
       <div class="list-row" style="display:flex; flex-direction:column; gap:8px; padding:12px; border-bottom:1px solid var(--glass-border); background:var(--bg-surface); border-radius:6px; border-left:3px solid var(--danger);">
         <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:12px;">
           <div style="flex:1;">
-            <div style="font-weight:600; font-size:0.85rem; color:var(--danger); margin-bottom:4px;">${escapeHtml(alertTitle)}</div>
+            <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
+              <span style="font-weight:600; font-size:0.85rem; color:var(--danger);">${escapeHtml(alertTitle)}</span>
+              ${count > 1 ? `<span class="log-tag fw-coalesce-badge">${escapeHtml(t('network.alert.coalescedBadge', { count }))}</span>` : ''}
+              ${h.suppressed ? `<span class="log-tag fw-snooze-badge">${escapeHtml(t('network.alert.suppressedBadge'))}</span>` : ''}
+            </div>
             <div style="font-family:monospace; font-size:0.9rem; margin-bottom:4px;">${escapeHtml(h.remoteAddress || '')}${h.remotePort ? ':' + escapeHtml(h.remotePort) : ''}</div>
             <div style="font-size:0.8rem; color:var(--text-dim); margin-bottom:6px;">${escapeHtml(alertDesc)}</div>
-            <div class="page-subtitle" style="font-size:0.75rem;">${escapeHtml(t('network.alertPidState', { pid: h.pid || 'n/a', state: h.state || '' }))}</div>
+            <div class="page-subtitle" style="font-size:0.75rem;">${escapeHtml([
+              t('network.alertPidState', { pid: h.pid || 'n/a', state: h.state || '' }),
+              h.processName ? h.processName : '',
+              h.attribution ? t('network.alert.attributionLabel', { label: attrLabel }) : ''
+            ].filter(Boolean).join(' · '))}</div>
           </div>
         </div>
         <div style="display:flex; flex-direction:column; gap:6px; margin-top:4px;">
@@ -2168,7 +2180,7 @@ async renderAlertHits(content) {
     }
   },
 
-  destroy() {
+  _stopTimers() {
     if (this._refreshTimer) {
       clearInterval(this._refreshTimer);
       this._refreshTimer = null;
@@ -2181,6 +2193,73 @@ async renderAlertHits(content) {
       cancelAnimationFrame(this._heatmapPulseRaf);
       this._heatmapPulseRaf = null;
     }
+  },
+
+  _startTimers(container) {
+    this._stopTimers();
+    if (this._hidden || (typeof document !== 'undefined' && document.hidden)) return;
+    this._refreshTimer = setInterval(() => {
+      if (!document.body.contains(container) || this._hidden) {
+        this._stopTimers();
+        return;
+      }
+      this.load(container, false);
+    }, this.REFRESH_INTERVAL_MS);
+    this._chartRefreshTimer = setInterval(() => {
+      if (!document.body.contains(container) || this._hidden) {
+        this._stopTimers();
+        return;
+      }
+      const content = container.querySelector('#networkContent');
+      if (content) this.paintHistoryChart(content).catch(() => {});
+    }, this.CHART_REFRESH_INTERVAL_MS);
+    if (this._heatmapContentEl && this._heatmapContentEl.isConnected) {
+      this._startHeatmapPulses(this._heatmapContentEl);
+    }
+  },
+
+  _handleVisibilityChange(hidden) {
+    if (hidden) {
+      this._hidden = true;
+      this._stopTimers();
+      return;
+    }
+    this._hidden = false;
+    if (this._activeContainer && document.body.contains(this._activeContainer)) {
+      this._startTimers(this._activeContainer);
+    }
+  },
+
+  _bindVisibility() {
+    if (this._visHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this._visHandler);
+    }
+    if (this._visUnsub) {
+      try { this._visUnsub(); } catch (_) {}
+      this._visUnsub = null;
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      this._visHandler = () => this._handleVisibilityChange(Boolean(document.hidden));
+      document.addEventListener('visibilitychange', this._visHandler);
+    }
+    if (window.Api && typeof window.Api.onWindowVisibilityChanged === 'function') {
+      this._visUnsub = window.Api.onWindowVisibilityChanged((payload) => this._handleVisibilityChange(Boolean(payload?.hidden)));
+    }
+  },
+
+  destroy() {
+    this._stopTimers();
+    if (this._visHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this._visHandler);
+    }
+    this._visHandler = null;
+    if (this._visUnsub) {
+      try { this._visUnsub(); } catch (_) {}
+      this._visUnsub = null;
+    }
+    this._activeContainer = null;
+    this._heatmapContentEl = null;
+    this._hidden = false;
     if (this._heatmapWindowMouseMove) window.removeEventListener('mousemove', this._heatmapWindowMouseMove);
     if (this._heatmapWindowMouseUp) window.removeEventListener('mouseup', this._heatmapWindowMouseUp);
     if (this._heatmapKeydownHandler) document.removeEventListener('keydown', this._heatmapKeydownHandler);

@@ -177,12 +177,38 @@ function register(mainWindow, { db, eventBus, networkMonitor, networkEnricher, n
 
   ipcMain.handle('network-alerts:ignore', async (_event, key) => {
     if (!networkAlertMonitor) throw new Error('Network alert monitor is unavailable.');
+    if (typeof key !== 'string' || !key.trim() || key.trim().length > 512) {
+      return { success: false, error: 'Invalid ignore key.' };
+    }
     return networkAlertMonitor.ignore(key);
   });
 
   ipcMain.handle('network-alerts:kill', async (_event, pid) => {
     if (!networkAlertMonitor) throw new Error('Network alert monitor is unavailable.');
     return networkAlertMonitor.kill(pid);
+  });
+
+  ipcMain.handle('network-alerts:setWindow', async (_event, minutes) => {
+    if (!networkAlertMonitor) throw new Error('Network alert monitor is unavailable.');
+    return networkAlertMonitor.setCoalesceWindowMinutes(minutes);
+  });
+
+  ipcMain.handle('network-alerts:snooze', async (_event, options = {}) => {
+    if (!networkAlertMonitor) throw new Error('Network alert monitor is unavailable.');
+    const safeOpts = options && typeof options === 'object' ? options : {};
+    return networkAlertMonitor.startSnooze({
+      minutes: safeOpts.minutes,
+      reason: safeOpts.reason,
+      switchToGaming: safeOpts.switchToGaming === true
+    });
+  });
+
+  ipcMain.handle('network-alerts:clearSnooze', async (_event, options = {}) => {
+    if (!networkAlertMonitor) throw new Error('Network alert monitor is unavailable.');
+    const safeOpts = options && typeof options === 'object' ? options : {};
+    return networkAlertMonitor.clearSnooze({
+      restorePowerMode: safeOpts.restorePowerMode !== false
+    });
   });
 
   ipcMain.handle('network:history', async (_event, options = {}) => {

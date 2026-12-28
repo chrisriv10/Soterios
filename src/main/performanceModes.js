@@ -33,6 +33,35 @@ const MODES = {
 // Display order for the settings-page card grid.
 const MODE_LIST = [MODES.balanced, MODES.gaming, MODES.quiet];
 
+const ALLOWED_SNOOZE_MINUTES = Object.freeze([15, 30, 60, 120]);
+const DEFAULT_FOCUS_SNOOZE_MS = 60 * 60_000;
+const _modeListeners = new Set();
+
+function computeSnoozeExpiry(minutes = 60, now = Date.now()) {
+  const mins = Number(minutes);
+  if (!Number.isInteger(mins) || !ALLOWED_SNOOZE_MINUTES.includes(mins)) {
+    throw new Error('Snooze duration must be 15, 30, 60, or 120 minutes.');
+  }
+  const base = Number.isFinite(Number(now)) ? Number(now) : Date.now();
+  return {
+    durationMinutes: mins,
+    startedAt: base,
+    until: base + mins * 60_000
+  };
+}
+
+function onModeChange(listener) {
+  if (typeof listener !== 'function') return () => {};
+  _modeListeners.add(listener);
+  return () => { _modeListeners.delete(listener); };
+}
+
+function _emitModeChange(modeId) {
+  for (const listener of _modeListeners) {
+    try { listener(modeId); } catch (_) {}
+  }
+}
+
 const GUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 
 function guidToModeId(guid) {
@@ -61,10 +90,21 @@ async function setMode(modeId, execImpl = execFilePromise) {
   if (!mode) return { ok: false, error: 'Unknown optimization mode.' };
   try {
     await execImpl('powercfg.exe', ['/setactive', mode.guid]);
+    _emitModeChange(mode.id);
     return { ok: true, modeId: mode.id };
   } catch (err) {
     return { ok: false, error: err.message || 'Failed to switch power plan. This feature requires Windows.' };
   }
 }
 
-module.exports = { MODES, MODE_LIST, getActiveMode, setMode, guidToModeId };
+module.exports = {
+  MODES,
+  MODE_LIST,
+  ALLOWED_SNOOZE_MINUTES,
+  DEFAULT_FOCUS_SNOOZE_MS,
+  getActiveMode,
+  setMode,
+  guidToModeId,
+  computeSnoozeExpiry,
+  onModeChange
+};

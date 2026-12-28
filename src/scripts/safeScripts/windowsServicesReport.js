@@ -1,6 +1,7 @@
 'use strict';
 
 const { execFile } = require('child_process');
+const { classifyService, isMicrosoftSystemService } = require('./disableSafetyGuidance');
 
 function runPowerShell(script) {
   return new Promise((resolve, reject) => {
@@ -91,7 +92,7 @@ $out | ConvertTo-Json -Depth 5 -Compress
     seen.add(service.Name);
     const signature = signatureLabel(service.Signature);
     const risk = pathLooksRisky(service.PathName, signature);
-    services.push({
+    const entry = {
       id: service.Name,
       name: service.Name,
       displayName: service.DisplayName || service.Name,
@@ -107,12 +108,17 @@ $out | ConvertTo-Json -Depth 5 -Compress
       processId: service.ProcessId || 0,
       ...risk,
       flagReason: risk.reason
-    });
+    };
+    entry.isMicrosoftSystem = isMicrosoftSystemService(entry);
+    entry.safetyGuidance = classifyService(entry);
+    services.push(entry);
     onProgress?.({ phase: 'analyzing', label: 'Checking service paths and signatures', pct: 35 + Math.round(((index + 1) / Math.max(rows.length, 1)) * 64), count: index + 1, total: rows.length, cancelable: true });
   });
   return {
     autoStartCount: services.filter((service) => service.startType === 'Auto').length,
     serviceCount: services.length,
+    microsoftSystemCount: services.filter((service) => service.isMicrosoftSystem).length,
+    visibleByDefaultCount: services.filter((service) => !service.isMicrosoftSystem).length,
     flaggedCount: services.filter((service) => service.flagged).length,
     flagged: services.filter((service) => service.flagged),
     services

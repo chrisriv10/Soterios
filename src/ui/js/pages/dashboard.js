@@ -366,6 +366,9 @@ stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="r
               </div>
             </div>
             <div id="thermalGpus" class="page-subtitle" style="margin-top:12px; font-size:0.85rem;"></div>
+            <div style="margin-top:10px;">
+              <button type="button" class="btn btn-xs" id="btnViewSpikes">${escapeHtml(t('thermal.viewSpikes'))}</button>
+            </div>
           </div>
 
           <div class="card" id="diskHealthCard" data-dashboard-card="disk-health">
@@ -1189,6 +1192,13 @@ async function loadWarnings() {
         if (window.AppRouter) window.AppRouter.navigate('network');
       });
     }
+    const btnViewSpikes = document.getElementById('btnViewSpikes');
+    if (btnViewSpikes) {
+      btnViewSpikes.addEventListener('click', () => {
+        if (window.Pages?.processes) window.Pages.processes._pendingOpenView = 'spikes';
+        if (window.AppRouter) window.AppRouter.navigate('processes');
+      });
+    }
 
     // Add click handler for health card to show detail modal
     if (healthCard) {
@@ -1243,6 +1253,8 @@ async function loadWarnings() {
     // timer handle is registered for cleanup so navigation never leaks it.
     const THERMAL_REFRESH_MS = 15000;
     let thermalTimer = null;
+    let diskTimer = null;
+    let pageHidden = Boolean(typeof document !== 'undefined' && document.hidden);
     const formatTempC = (value) => `${value.toFixed(1)}°C`;
     async function refreshThermal() {
       if (!hasView() || !container.querySelector('#thermalCpu')) return;
@@ -1284,20 +1296,23 @@ async function loadWarnings() {
         if (cpuEl) cpuEl.textContent = `${t('thermal.cpu')}: ${t('thermal.unavailable')}`;
         if (gpusEl) gpusEl.textContent = `${t('thermal.gpu')}: ${t('thermal.unavailable')}`;
       } finally {
-        if (hasView() && container.querySelector('#thermalCpu')) {
+        if (hasView() && !pageHidden && container.querySelector('#thermalCpu')) {
           thermalTimer = setTimeout(refreshThermal, THERMAL_REFRESH_MS);
         }
       }
     }
-    this.cleanups.push(() => { if (thermalTimer) clearTimeout(thermalTimer); thermalTimer = null; });
-    refreshThermal();
+    const clearTelemetryTimers = () => {
+      if (thermalTimer) { clearTimeout(thermalTimer); thermalTimer = null; }
+      if (diskTimer) { clearTimeout(diskTimer); diskTimer = null; }
+    };
+    this.cleanups.push(clearTelemetryTimers);
+    if (!pageHidden) refreshThermal();
 
     // Disk SMART health (issue #121): display-only snapshot refreshed on a
     // slow page-owned cadence. Same lifecycle pattern as thermal telemetry:
     // recursive setTimeout, cleanup on navigation, late results ignored.
     const DISK_HEALTH_REFRESH_MS = 10 * 60 * 1000;
     const DISK_HEALTH_RAW_LIMIT = 65536;
-    let diskTimer = null;
     const formatSizeGB = (bytes) => {
       const numeric = Number(bytes);
       if (!Number.isFinite(numeric) || numeric <= 0) return null;
@@ -1388,13 +1403,29 @@ async function loadWarnings() {
         if (!hasView()) return;
         renderDiskHealth({ disks: [], available: false, sampledAt: null });
       } finally {
-        if (hasView() && container.querySelector('#diskHealthSummary')) {
+        if (hasView() && !pageHidden && container.querySelector('#diskHealthSummary')) {
           diskTimer = setTimeout(refreshDiskHealth, DISK_HEALTH_REFRESH_MS);
         }
       }
     }
-    this.cleanups.push(() => { if (diskTimer) clearTimeout(diskTimer); diskTimer = null; });
-    refreshDiskHealth();
+    if (!pageHidden) refreshDiskHealth();
+
+    const handleDashboardVisibility = (hidden) => {
+      pageHidden = Boolean(hidden);
+      clearTelemetryTimers();
+      if (!pageHidden && hasView()) {
+        refreshThermal();
+        refreshDiskHealth();
+      }
+    };
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      const onVisChange = () => handleDashboardVisibility(document.hidden);
+      document.addEventListener('visibilitychange', onVisChange);
+      this.cleanups.push(() => document.removeEventListener('visibilitychange', onVisChange));
+    }
+    if (window.Api && typeof window.Api.onWindowVisibilityChanged === 'function') {
+      this.cleanups.push(window.Api.onWindowVisibilityChanged((payload) => handleDashboardVisibility(Boolean(payload?.hidden))));
+    }
 
     if (btnRefreshWarnings) btnRefreshWarnings.addEventListener('click', async () => {
       const originalLabel = btnRefreshWarnings.textContent;

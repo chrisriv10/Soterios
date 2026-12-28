@@ -6,6 +6,8 @@
 // exposed. Long-running actions (scans, duplicate search) report a "started"
 // state immediately and deliver the final result through onUpdate later.
 
+const { explainItem } = require('../scripts/safeScripts/disableSafetyGuidance');
+
 const MARKER_PATTERN = /\[\[action:([a-z0-9-]+)(?::([^\]]*))?\]\]/g;
 
 const ACTION_LABELS = {
@@ -18,6 +20,7 @@ const ACTION_LABELS = {
   'password-generator': 'Password generator',
   'duplicate-file-finder': 'Duplicate file finder',
   'startup-persistence-scan': 'Startup persistence scan',
+  'startup-safety-guidance': 'Startup safety guidance',
   'generate-security-report': 'System report',
 };
 
@@ -209,6 +212,17 @@ async function executeAction(actionId, ctx) {
       });
     }
     return { ok: true, label, started: true, summary: `${label} started` };
+  }
+
+  if (actionId === 'startup-safety-guidance') {
+    const focus = ctx && ctx.focusItem && typeof ctx.focusItem === 'object' ? ctx.focusItem : {};
+    const guidance = explainItem(focus, focus.kind || 'startup');
+    return {
+      ok: true,
+      label,
+      data: guidance,
+      summary: `${guidance.tier}: ${guidance.defaultSummary} ${guidance.defaultBreaks}`.trim(),
+    };
   }
 
   const result = await runTool(ctx, actionId);

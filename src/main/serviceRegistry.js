@@ -20,6 +20,11 @@ const { NetworkEnricher } = require('../security/NetworkEnricher');
 const { GeoLocationService } = require('../security/GeoLocationService');
 const { VpnManager } = require('./vpnManager');
 const { SystemRestoreManager } = require('./systemRestore');
+const { createThermalSampler } = require('./thermal');
+const { createDiskHealthSampler } = require('./diskHealth');
+const { SpikeForensicsRecorder } = require('./spikeForensics');
+const featureFlags = require('../core/featureFlags');
+const logger = require('../utils/logger');
 const toolRegistry = require('../core/toolRegistry');
 
 class ServiceRegistry {
@@ -83,11 +88,22 @@ class ServiceRegistry {
       processInspector,
       processService,
       db,
-      notify
+      notify,
+      isPrivacyMode: () => Boolean(featureFlags.getFlag(db, 'feature.privacyMode', false)),
+      logger
     });
     const emergencyLockdown = new EmergencyLockdown(db, eventBus, notify);
     const vpnManager = new VpnManager();
     const systemRestoreManager = new SystemRestoreManager();
+    const sampleThermal = createThermalSampler({ logger });
+    const sampleDiskHealth = createDiskHealthSampler({ logger });
+    const spikeForensics = new SpikeForensicsRecorder({
+      processService,
+      sampleThermal,
+      sampleDiskHealth,
+      isPrivacyMode: () => Boolean(featureFlags.getFlag(db, 'feature.privacyMode', false)),
+      logger,
+    });
 
     this._services = {
       db,
@@ -112,6 +128,9 @@ class ServiceRegistry {
       emergencyLockdown,
       vpnManager,
       systemRestoreManager,
+      sampleThermal,
+      sampleDiskHealth,
+      spikeForensics,
       toolRegistry
     };
     return this._services;
