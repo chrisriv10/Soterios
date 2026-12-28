@@ -177,6 +177,9 @@ function register(mainWindow, { db, eventBus, networkMonitor, networkEnricher, n
 
   ipcMain.handle('network-alerts:ignore', async (_event, key) => {
     if (!networkAlertMonitor) throw new Error('Network alert monitor is unavailable.');
+    if (typeof key !== 'string' || !key.trim() || key.trim().length > 512) {
+      return { success: false, error: 'Invalid ignore key.' };
+    }
     return networkAlertMonitor.ignore(key);
   });
 

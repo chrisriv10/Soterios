@@ -266,3 +266,67 @@ describe('UI cleanup checks (AI drawer dedupe & Spikes counter)', () => {
     assert.equal(html.split('Stops auto-launch.').length - 1, 1, 'breaks note must appear only once');
   });
 });
+
+describe('drift:rollback IPC contract', () => {
+  it('rejects non-drift-checkpoint vault records without invoking restore', async () => {
+    const Module = require('node:module');
+    const handlers = new Map();
+    const restoreCalls = [];
+    const items = new Map([
+      ['file-1', { id: 'file-1', itemType: 'file', status: 'staged' }],
+      ['startup-1', { id: 'startup-1', itemType: 'startup-registry', status: 'disabled' }],
+      ['drift-1', { id: 'drift-1', itemType: DRIFT_CHECKPOINT_KIND, status: 'disabled' }],
+    ]);
+    const origLoad = Module._load;
+    Module._load = function (request) {
+      if (request === 'electron') {
+        return {
+          ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+          app: { getPath: () => os.tmpdir() },
+          dialog: {},
+          shell: {},
+          BrowserWindow: { getFocusedWindow: () => null },
+        };
+      }
+      return origLoad.apply(this, arguments);
+    };
+    try {
+      const sysPath = require.resolve('../src/main/ipc/system');
+      delete require.cache[sysPath];
+      const { register } = require('../src/main/ipc/system');
+      const fakeDb = {
+        getSetting: (_k, d) => d,
+        setSetting: () => {},
+        getVaultItem: (id) => items.get(id) || null,
+      };
+      const fakeVault = {
+        db: fakeDb,
+        listDisabledItems: () => [],
+        setConfigRestorer: () => {},
+        restore: async (id) => {
+          restoreCalls.push(id);
+          return { id, status: 'restored' };
+        },
+      };
+      register(null, { db: fakeDb, maintenanceSafetyVault: fakeVault });
+      const rollback = handlers.get('drift:rollback');
+      assert.equal(typeof rollback, 'function');
+
+      const emptyRes = await rollback({}, '');
+      assert.equal(emptyRes.ok, false);
+      const fileRes = await rollback({}, 'file-1');
+      assert.equal(fileRes.ok, false);
+      assert.match(fileRes.error, /drift checkpoint/i);
+      const startupRes = await rollback({}, 'startup-1');
+      assert.equal(startupRes.ok, false);
+      assert.match(startupRes.error, /drift checkpoint/i);
+      assert.deepEqual(restoreCalls, []);
+
+      const okRes = await rollback({}, 'drift-1');
+      assert.equal(okRes.ok, true);
+      assert.deepEqual(restoreCalls, ['drift-1']);
+    } finally {
+      Module._load = origLoad;
+    }
+  });
+});

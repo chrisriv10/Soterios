@@ -167,45 +167,49 @@ class FirewallManager {
     }
   }
 
+  async _fetchRulesRaw() {
+    const command = [
+      '$rules = Get-NetFirewallRule -PolicyStore ActiveStore;',
+      // Filter enumeration can be access-denied for a standard user even
+      // though basic rule enumeration is allowed. Preserve the basic list.
+      '$appFilters = @{}; try { Get-NetFirewallApplicationFilter -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $appFilters[$_.InstanceID] = $_ } } catch {};',
+      '$portFilters = @{}; try { Get-NetFirewallPortFilter -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $portFilters[$_.InstanceID] = $_ } } catch {};',
+      '$addrFilters = @{}; try { Get-NetFirewallAddressFilter -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $addrFilters[$_.InstanceID] = $_ } } catch {};',
+      '$out = foreach ($r in $rules) {',
+      '  $app = $appFilters[$r.InstanceID]; $port = $portFilters[$r.InstanceID]; $addr = $addrFilters[$r.InstanceID];',
+      '  [PSCustomObject]@{',
+      '    Name = $r.DisplayName; Direction = $r.Direction.ToString(); Action = $r.Action.ToString();',
+      '    Enabled = $r.Enabled.ToString(); Profile = $r.Profile.ToString();',
+      '    Program = if ($app) { $app.Program } else { $null };',
+      '    Protocol = if ($port) { $port.Protocol } else { $null };',
+      '    LocalPort = if ($port) { $port.LocalPort -join "," } else { $null };',
+      '    RemotePort = if ($port) { $port.RemotePort -join "," } else { $null };',
+      '    RemoteAddress = if ($addr) { $addr.RemoteAddress -join "," } else { $null };',
+      '  }',
+      '}',
+      '$out | ConvertTo-Json -Compress'
+    ].join(' ');
+    const stdout = await this.runPowerShell(command);
+    let rules = JSON.parse(stdout || '[]');
+    if (!Array.isArray(rules)) rules = [rules];
+    return rules.map((r) => ({
+      name: r.Name,
+      direction: r.Direction,
+      action: r.Action,
+      enabled: r.Enabled === 'True',
+      profile: r.Profile,
+      program: r.Program || null,
+      protocol: r.Protocol || null,
+      localPort: r.LocalPort || null,
+      remotePort: r.RemotePort || null,
+      remoteAddress: r.RemoteAddress || null,
+      managedByApp: typeof r.Name === 'string' && r.Name.startsWith(APP_RULE_PREFIX)
+    }));
+  }
+
   async listRules() {
     try {
-      const command = [
-        '$rules = Get-NetFirewallRule -PolicyStore ActiveStore;',
-        // Filter enumeration can be access-denied for a standard user even
-        // though basic rule enumeration is allowed. Preserve the basic list.
-        '$appFilters = @{}; try { Get-NetFirewallApplicationFilter -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $appFilters[$_.InstanceID] = $_ } } catch {};',
-        '$portFilters = @{}; try { Get-NetFirewallPortFilter -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $portFilters[$_.InstanceID] = $_ } } catch {};',
-        '$addrFilters = @{}; try { Get-NetFirewallAddressFilter -PolicyStore ActiveStore -ErrorAction Stop | ForEach-Object { $addrFilters[$_.InstanceID] = $_ } } catch {};',
-        '$out = foreach ($r in $rules) {',
-        '  $app = $appFilters[$r.InstanceID]; $port = $portFilters[$r.InstanceID]; $addr = $addrFilters[$r.InstanceID];',
-        '  [PSCustomObject]@{',
-        '    Name = $r.DisplayName; Direction = $r.Direction.ToString(); Action = $r.Action.ToString();',
-        '    Enabled = $r.Enabled.ToString(); Profile = $r.Profile.ToString();',
-        '    Program = if ($app) { $app.Program } else { $null };',
-        '    Protocol = if ($port) { $port.Protocol } else { $null };',
-        '    LocalPort = if ($port) { $port.LocalPort -join "," } else { $null };',
-        '    RemotePort = if ($port) { $port.RemotePort -join "," } else { $null };',
-        '    RemoteAddress = if ($addr) { $addr.RemoteAddress -join "," } else { $null };',
-        '  }',
-        '}',
-        '$out | ConvertTo-Json -Compress'
-      ].join(' ');
-      const stdout = await this.runPowerShell(command);
-      let rules = JSON.parse(stdout || '[]');
-      if (!Array.isArray(rules)) rules = [rules];
-      return rules.map((r) => ({
-        name: r.Name,
-        direction: r.Direction,
-        action: r.Action,
-        enabled: r.Enabled === 'True',
-        profile: r.Profile,
-        program: r.Program || null,
-        protocol: r.Protocol || null,
-        localPort: r.LocalPort || null,
-        remotePort: r.RemotePort || null,
-        remoteAddress: r.RemoteAddress || null,
-        managedByApp: typeof r.Name === 'string' && r.Name.startsWith(APP_RULE_PREFIX)
-      }));
+      return await this._fetchRulesRaw();
     } catch (e) {
       logger.error('Failed to list firewall rules', e);
       return [];
@@ -262,19 +266,26 @@ class FirewallManager {
   }
 
   async previewAppRule(spec = {}) {
-    const validatedProgram = validateExecutablePath(spec.program);
-    const action = spec.action === 'Allow' ? 'Allow' : (spec.action === 'Block' ? 'Block' : null);
+    const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : {};
+    const validatedProgram = validateExecutablePath(safeSpec.program);
+    const action = safeSpec.action === 'Allow' ? 'Allow' : (safeSpec.action === 'Block' ? 'Block' : null);
     if (!action) throw new Error('Action must be Allow or Block.');
-    const direction = ['Outbound', 'Inbound', 'Both'].includes(spec.direction) ? spec.direction : null;
+    const direction = ['Outbound', 'Inbound', 'Both'].includes(safeSpec.direction) ? safeSpec.direction : null;
     if (!direction) throw new Error('Direction must be Outbound, Inbound, or Both.');
 
-    const label = sanitizeRuleLabel(spec.name || spec.processName, validatedProgram);
+    const label = sanitizeRuleLabel(safeSpec.name || safeSpec.processName, validatedProgram);
     const directions = direction === 'Both' ? ['Outbound', 'Inbound'] : [direction];
     let existingNames = new Set();
     let existingKnown = true;
     try {
-      const existing = await this.listRules();
-      existingNames = new Set((existing || []).map((r) => r.name));
+      const existing = this.listRules === FirewallManager.prototype.listRules
+        ? await this._fetchRulesRaw()
+        : await this.listRules();
+      existingNames = new Set(
+        (existing || [])
+          .filter((r) => r && typeof r.name === 'string')
+          .map((r) => r.name.toLowerCase())
+      );
     } catch (_) {
       existingKnown = false;
     }
@@ -287,7 +298,7 @@ class FirewallManager {
         direction: dir,
         action,
         program: validatedProgram,
-        exists: existingNames.has(name)
+        exists: existingNames.has(name.toLowerCase())
       };
     });
 
@@ -304,7 +315,8 @@ class FirewallManager {
   }
 
   async createAppRule(spec = {}) {
-    const preview = await this.previewAppRule(spec);
+    const safeSpec = spec && typeof spec === 'object' && !Array.isArray(spec) ? spec : {};
+    const preview = await this.previewAppRule(safeSpec);
     if (preview.hasConflicts) {
       const conflicting = preview.rules.filter((r) => r.exists).map((r) => r.name);
       throw new Error(`Rule already exists: ${conflicting.join(', ')}`);

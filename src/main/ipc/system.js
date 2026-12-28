@@ -1834,8 +1834,19 @@ function register(mainWindow, {
   });
   ipcMain.handle('drift:rollback', async (_event, vaultId) => {
     if (!maintenanceSafetyVault) return { ok: false, error: 'File Vault unavailable' };
+    if (typeof vaultId !== 'string' || !vaultId.trim()) {
+      return { ok: false, error: 'Invalid drift checkpoint ID.' };
+    }
+    const id = vaultId.trim();
+    const getVaultItem = (maintenanceSafetyVault.db && typeof maintenanceSafetyVault.db.getVaultItem === 'function')
+      ? (itemId) => maintenanceSafetyVault.db.getVaultItem(itemId)
+      : (db && typeof db.getVaultItem === 'function' ? (itemId) => db.getVaultItem(itemId) : null);
+    const existing = getVaultItem ? getVaultItem(id) : null;
+    if (!existing || existing.itemType !== DRIFT_CHECKPOINT_KIND) {
+      return { ok: false, error: 'Only drift checkpoint records can be rolled back here.' };
+    }
     try {
-      const res = await maintenanceSafetyVault.restore(String(vaultId || ''));
+      const res = await maintenanceSafetyVault.restore(id);
       return { ok: true, data: res };
     } catch (err) {
       return { ok: false, error: err?.message || String(err) };

@@ -579,4 +579,182 @@ describe('firewall.js UI hygiene & safety invariants', () => {
     assert.equal(page._appRuleNotice, null);
     assert.equal(page._lastCreatedRollback, null);
   });
+
+  it('does not stack duplicate filter/search listeners when _initRuleList is called repeatedly and detaches on destroy', async () => {
+    const source = fs.readFileSync(path.join(__dirname, '..', 'src', 'ui', 'js', 'pages', 'firewall.js'), 'utf8');
+    function makeEl(id) {
+      const listeners = new Map();
+      return {
+        id,
+        value: '',
+        innerHTML: '',
+        checked: false,
+        indeterminate: false,
+        disabled: false,
+        textContent: '',
+        addEventListener(type, fn) {
+          if (!listeners.has(type)) listeners.set(type, new Set());
+          listeners.get(type).add(fn);
+        },
+        removeEventListener(type, fn) {
+          listeners.get(type)?.delete(fn);
+        },
+        count(type) {
+          return listeners.get(type)?.size || 0;
+        },
+        querySelectorAll() { return []; }
+      };
+    }
+    const els = {
+      '#ruleListContainer': makeEl('ruleListContainer'),
+      '#ruleSearchInput': makeEl('ruleSearchInput'),
+      '#ruleActionFilter': makeEl('ruleActionFilter'),
+      '#ruleDirectionFilter': makeEl('ruleDirectionFilter'),
+    };
+    const container = { querySelector: (sel) => els[sel] || null };
+    const sandbox = {
+      window: {
+        Pages: {},
+        I18n: { t: (k) => k },
+        api: { invoke: async () => [{ name: 'Soterios - Test', direction: 'Outbound', action: 'Block', enabled: true, managedByApp: true }] }
+      },
+      document: { body: { contains: () => true }, hidden: false },
+      escapeHtml: (v) => String(v ?? ''),
+      clearInterval: () => {},
+      cancelAnimationFrame: () => {},
+      Map,
+      Set,
+      Date,
+      Math
+    };
+    vm.runInNewContext(source, sandbox, { filename: 'firewall.js' });
+    const page = sandbox.window.Pages.firewall;
+    await page._initRuleList(container);
+    await page._initRuleList(container);
+    await page._initRuleList(container);
+    assert.equal(els['#ruleSearchInput'].count('input'), 1);
+    assert.equal(els['#ruleActionFilter'].count('change'), 1);
+    assert.equal(els['#ruleDirectionFilter'].count('change'), 1);
+
+    page.destroy();
+    assert.equal(els['#ruleSearchInput'].count('input'), 0);
+    assert.equal(els['#ruleActionFilter'].count('change'), 0);
+    assert.equal(els['#ruleDirectionFilter'].count('change'), 0);
+  });
+});
+
+describe('Pre-merge hardening regressions', () => {
+  it('restores previousPowerMode when loading an expired persisted snooze on boot', async () => {
+    const nowMs = 5_000_000;
+    const restored = [];
+    const warnings = [];
+    const db = new FakeDb({
+      [NetworkAlertMonitor.SNOOZE_SETTING_KEY]: {
+        until: nowMs - 60_000,
+        durationMinutes: 30,
+        startedAt: nowMs - 31 * 60_000,
+        reason: 'gaming',
+        previousPowerMode: 'balanced',
+        suppressedCount: 2
+      }
+    });
+    const fakePerf = {
+      ...performanceModes,
+      async setMode(id) {
+        restored.push(id);
+        return { ok: true, modeId: id };
+      }
+    };
+    const monitor = new NetworkAlertMonitor({
+      now: () => nowMs,
+      db,
+      performanceModes: fakePerf,
+      logger: { debug() {}, info() {}, warn: (msg, meta) => warnings.push({ msg, meta }), error() {} }
+    });
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(monitor.getStatus().snooze.active, false);
+    assert.equal(db.getSetting(NetworkAlertMonitor.SNOOZE_SETTING_KEY), null);
+    assert.deepEqual(restored, ['balanced']);
+    assert.equal(warnings.length, 0);
+  });
+
+  it('preserves suppressedCount on re-snooze, re-checks Privacy Mode after process lookup, and bounds _ignored', async () => {
+    const nowMs = 2_000_000;
+    const db = new FakeDb();
+    let privacyOn = false;
+    const notifications = [];
+    const monitor = new NetworkAlertMonitor({
+      now: () => nowMs,
+      db,
+      isPrivacyMode: () => privacyOn,
+      notify: (t, b, l) => notifications.push({ t, b, l }),
+      networkMonitor: {
+        async getConnections() {
+          return [{ RemoteAddress: '203.0.113.9', RemotePort: 443, OwningProcess: 99, State: 'Established' }];
+        }
+      },
+      blocklistService: { isListed: () => true },
+      processService: {
+        async getProcesses() {
+          // Simulate toggling Privacy Mode on mid-poll.
+          privacyOn = true;
+          return [];
+        }
+      }
+    });
+
+    const midPollBlocked = await monitor.poll();
+    assert.deepEqual(midPollBlocked, []);
+    assert.equal(notifications.length, 0);
+
+    privacyOn = false;
+    monitor.processService = null;
+    await monitor.startSnooze({ minutes: 15 });
+    await monitor.poll();
+    assert.equal(monitor.getStatus().snooze.suppressedCount, 1);
+
+    // Extending an active snooze must preserve suppressedCount.
+    await monitor.startSnooze({ minutes: 30 });
+    assert.equal(monitor.getStatus().snooze.suppressedCount, 1);
+    await monitor.clearSnooze();
+
+    // ignore() validates input and bounds _ignored to 500 entries with oldest eviction.
+    assert.equal(monitor.ignore('').success, false);
+    assert.equal(monitor.ignore(123).success, false);
+    assert.equal(monitor.ignore('x'.repeat(600)).success, false);
+    for (let i = 0; i < 505; i += 1) {
+      assert.equal(monitor.ignore(`key-${i}`).success, true);
+    }
+    assert.equal(monitor._ignored.size, 500);
+    assert.equal(monitor._ignored.has('key-0'), false);
+    assert.equal(monitor._ignored.has('key-504'), true);
+  });
+
+  it('detects case-insensitive duplicates, marks existingKnown=false on enumeration failure, and handles null spec cleanly', async () => {
+    const mgr = new MockFirewallManager([
+      { name: `${APP_RULE_PREFIX}Block App app.exe (Out)`, direction: 'Outbound', action: 'Block', managedByApp: true }
+    ]);
+    const preview = await mgr.previewAppRule({
+      program: 'C:\\Program Files\\Vendor\\App.exe',
+      action: 'Block',
+      direction: 'Both',
+      processName: 'APP.EXE'
+    });
+    assert.equal(preview.hasConflicts, true);
+    assert.equal(preview.rules[0].exists, true);
+    assert.equal(preview.rules[1].exists, false);
+
+    await assert.rejects(() => mgr.previewAppRule(null), /executable path is required/i);
+    await assert.rejects(() => mgr.createAppRule(null), /executable path is required/i);
+
+    const failingMgr = new FirewallManager();
+    failingMgr.runPowerShell = async () => { throw new Error('Access denied'); };
+    assert.deepEqual(await failingMgr.listRules(), []);
+    const unknownPreview = await failingMgr.previewAppRule({
+      program: 'C:\\Program Files\\Vendor\\app.exe',
+      action: 'Block',
+      direction: 'Outbound'
+    });
+    assert.equal(unknownPreview.existingKnown, false);
+  });
 });

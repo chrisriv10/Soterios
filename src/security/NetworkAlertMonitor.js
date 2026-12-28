@@ -9,6 +9,8 @@ const SNOOZE_SETTING_KEY = 'networkAlerts.snooze.v1';
 const MIN_COALESCE_MINUTES = 1;
 const MAX_COALESCE_MINUTES = 60;
 const DEFAULT_MAX_COALESCED = 500;
+const MAX_IGNORED_ENTRIES = 500;
+const MAX_IGNORED_KEY_LENGTH = 512;
 const MAX_TIMEOUT_MS = 2_147_483_647;
 
 /**
@@ -106,7 +108,13 @@ class NetworkAlertMonitor {
     if (!raw || typeof raw !== 'object') return null;
     const until = Number(raw.until);
     if (!Number.isFinite(until) || until <= this._now()) {
+      const expiredPrevMode = typeof raw.previousPowerMode === 'string' && raw.previousPowerMode
+        ? raw.previousPowerMode
+        : null;
       this._writeSetting(SNOOZE_SETTING_KEY, null);
+      if (expiredPrevMode) {
+        void this._restorePowerMode(expiredPrevMode);
+      }
       return null;
     }
     return {
@@ -218,14 +226,14 @@ class NetworkAlertMonitor {
       }
     }
 
-    const existingPrev = this._snooze && this._snooze.previousPowerMode;
+    const existingActive = this._activeSnooze(this._now());
     this._snooze = {
       until: expiry.until,
       durationMinutes: expiry.durationMinutes,
       startedAt: expiry.startedAt,
       reason: reason === 'gaming' ? 'gaming' : 'focus',
-      previousPowerMode: previousPowerMode || existingPrev || null,
-      suppressedCount: 0
+      previousPowerMode: previousPowerMode || (existingActive && existingActive.previousPowerMode) || null,
+      suppressedCount: existingActive ? (Number(existingActive.suppressedCount) || 0) : 0
     };
     this._writeSetting(SNOOZE_SETTING_KEY, this._snooze);
     this._scheduleSnoozeExpiry();
@@ -376,8 +384,19 @@ class NetworkAlertMonitor {
   }
 
   ignore(key) {
-    if (key) this._ignored.add(String(key));
-    return { success: true };
+    if (typeof key !== 'string') return { success: false, error: 'Invalid ignore key.' };
+    const trimmed = key.trim();
+    if (!trimmed || trimmed.length > MAX_IGNORED_KEY_LENGTH) {
+      return { success: false, error: 'Invalid ignore key.' };
+    }
+    this._ignored.delete(trimmed);
+    this._ignored.add(trimmed);
+    while (this._ignored.size > MAX_IGNORED_ENTRIES) {
+      const oldest = this._ignored.values().next().value;
+      if (oldest === undefined) break;
+      this._ignored.delete(oldest);
+    }
+    return { success: true, ignored: this._ignored.size };
   }
 
   async kill(pid) {
@@ -456,6 +475,7 @@ class NetworkAlertMonitor {
             (!this._running || this._lifecycleGeneration !== lifecycleGeneration)) {
           return [];
         }
+        if (this._isPrivacyMode()) return [];
       }
 
       const pid = conn.OwningProcess || null;

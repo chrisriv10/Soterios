@@ -10,6 +10,8 @@ window.Pages['firewall'] = {
   _ruleQuery: '',
   _ruleActionFilter: 'all',
   _ruleDirectionFilter: 'all',
+  _ruleFilterEls: null,
+  _ruleFilterHandlers: null,
   _selectedRules: new Set(),
   _hygieneStatus: null,
   _hygieneNotice: '',
@@ -1866,25 +1868,69 @@ window.Pages['firewall'] = {
     if (bulkClear) bulkClear.disabled = count === 0;
   },
 
-  async _initRuleList(container) {
-    const listEl = container.querySelector('#ruleListContainer');
+  _applyRuleFilters(container) {
+    const q = (this._ruleQuery || '').trim().toLowerCase();
+    const action = this._ruleActionFilter || 'all';
+    const direction = this._ruleDirectionFilter || 'all';
+    const list = Array.isArray(this._ruleCache) ? this._ruleCache : [];
+    const filtered = list.filter((r) => {
+      const matchesSearch = !q || (r.name || '').toLowerCase().includes(q) || (r.program || '').toLowerCase().includes(q) || (r.remoteAddress || '').toLowerCase().includes(q);
+      const matchesAction = action === 'all' || r.action === action;
+      const matchesDirection = direction === 'all' || r.direction === direction;
+      return matchesSearch && matchesAction && matchesDirection;
+    });
+    this._renderRuleList(container, filtered);
+  },
+
+  _unbindRuleFilterListeners() {
+    const els = this._ruleFilterEls;
+    const handlers = this._ruleFilterHandlers;
+    if (els && handlers) {
+      if (els.searchInput && handlers.onSearch) els.searchInput.removeEventListener('input', handlers.onSearch);
+      if (els.actionSelect && handlers.onAction) els.actionSelect.removeEventListener('change', handlers.onAction);
+      if (els.directionSelect && handlers.onDirection) els.directionSelect.removeEventListener('change', handlers.onDirection);
+    }
+    this._ruleFilterEls = null;
+    this._ruleFilterHandlers = null;
+  },
+
+  _bindRuleFilterListeners(container) {
     const searchInput = container.querySelector('#ruleSearchInput');
     const actionSelect = container.querySelector('#ruleActionFilter');
     const directionSelect = container.querySelector('#ruleDirectionFilter');
+    if (this._ruleFilterEls
+      && this._ruleFilterEls.searchInput === searchInput
+      && this._ruleFilterEls.actionSelect === actionSelect
+      && this._ruleFilterEls.directionSelect === directionSelect) {
+      return;
+    }
+    this._unbindRuleFilterListeners();
+    const handlers = {
+      onSearch: () => {
+        this._ruleQuery = searchInput ? searchInput.value : '';
+        this._applyRuleFilters(container);
+      },
+      onAction: () => {
+        this._ruleActionFilter = actionSelect ? actionSelect.value : 'all';
+        this._applyRuleFilters(container);
+      },
+      onDirection: () => {
+        this._ruleDirectionFilter = directionSelect ? directionSelect.value : 'all';
+        this._applyRuleFilters(container);
+      }
+    };
+    if (searchInput) searchInput.addEventListener('input', handlers.onSearch);
+    if (actionSelect) actionSelect.addEventListener('change', handlers.onAction);
+    if (directionSelect) directionSelect.addEventListener('change', handlers.onDirection);
+    this._ruleFilterEls = { searchInput, actionSelect, directionSelect };
+    this._ruleFilterHandlers = handlers;
+  },
+
+  async _initRuleList(container) {
+    const listEl = container.querySelector('#ruleListContainer');
     if (!listEl) return;
 
-    const applyFilters = () => {
-      const q = (this._ruleQuery || '').trim().toLowerCase();
-      const action = this._ruleActionFilter || 'all';
-      const direction = this._ruleDirectionFilter || 'all';
-      const filtered = this._ruleCache.filter((r) => {
-        const matchesSearch = !q || (r.name || '').toLowerCase().includes(q) || (r.program || '').toLowerCase().includes(q) || (r.remoteAddress || '').toLowerCase().includes(q);
-        const matchesAction = action === 'all' || r.action === action;
-        const matchesDirection = direction === 'all' || r.direction === direction;
-        return matchesSearch && matchesAction && matchesDirection;
-      });
-      this._renderRuleList(container, filtered);
-    };
+    this._bindRuleFilterListeners(container);
 
     try {
       this._ruleCache = (await window.api.invoke('firewall:listRules')) || [];
@@ -1892,28 +1938,9 @@ window.Pages['firewall'] = {
       for (const name of [...this._selectedRules]) {
         if (!known.has(name)) this._selectedRules.delete(name);
       }
-      applyFilters();
+      this._applyRuleFilters(container);
     } catch (e) {
       listEl.innerHTML = `<div class="empty-state">Error loading rules: ${escapeHtml(this._friendlyError(e, 'Unable to load rules.'))}</div>`;
-      return;
-    }
-    if (searchInput) {
-      searchInput.addEventListener('input', () => {
-        this._ruleQuery = searchInput.value;
-        applyFilters();
-      });
-    }
-    if (actionSelect) {
-      actionSelect.addEventListener('change', () => {
-        this._ruleActionFilter = actionSelect.value;
-        applyFilters();
-      });
-    }
-    if (directionSelect) {
-      directionSelect.addEventListener('change', () => {
-        this._ruleDirectionFilter = directionSelect.value;
-        applyFilters();
-      });
     }
   },
 
@@ -2050,6 +2077,7 @@ window.Pages['firewall'] = {
 
   destroy() {
     this._stopTimers();
+    this._unbindRuleFilterListeners();
     if (this._visHandler && typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
       document.removeEventListener('visibilitychange', this._visHandler);
     }
