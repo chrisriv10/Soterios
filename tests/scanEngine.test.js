@@ -1188,4 +1188,25 @@ describe('ScanEngine', () => {
     assert.equal(lastResult.threatsFound, 0);
     assert.ok(lastResult.errors.length > 0);
   });
+
+  it('returns an honest unavailable result without starting or persisting a failed scan when ClamAV is not ready', async () => {
+    let reportWrites = 0;
+    const db = { ...mockDb, addScanReport: () => { reportWrites += 1; } };
+    const unavailableClam = { ...mockClamEngine, isReady: false };
+    const engine = new ScanEngine(
+      db,
+      mockEventBus,
+      unavailableClam,
+      mockHeuristicEngine,
+      mockReputationEngine,
+      mockQuarantineManager
+    );
+    const res = await engine.runQuickScan();
+    assert.equal(res.success, false);
+    assert.equal(res.unavailable, true);
+    assert.equal(res.reason, 'clamav_not_ready');
+    assert.equal(engine.getStatus().isScanning, false);
+    assert.equal(engine.getStatus().lastResult, null);
+    assert.equal(reportWrites, 0);
+  });
 });

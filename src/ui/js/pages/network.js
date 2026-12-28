@@ -1428,26 +1428,24 @@ async _renderAsync(container, t) {
             const unknownCount = groupConnections.filter(c => c.classification === 'UNKNOWN').length;
             const maliciousCount = groupConnections.filter(c => c.classification === 'MALICIOUS').length;
             
-            let groupBorderColor = '#58A6FF';
+            let groupRiskClass = 'is-unknown';
             if (maliciousCount > 0) {
-              groupBorderColor = '#F85149';
-            } else if (unknownCount > 0) {
-              groupBorderColor = '#D29922';
-            } else {
-              groupBorderColor = '#3FB950';
+              groupRiskClass = 'is-malicious';
+            } else if (unknownCount === 0 && safeCount > 0) {
+              groupRiskClass = 'is-safe';
             }
 
             const isExpanded = this._expandedGroups.has(processName);
 
-            html += `<div class="process-group" style="border-left:4px solid ${groupBorderColor}; background:#1e2329; border-radius:8px; margin-bottom:12px; display:block;">
-              <div class="process-group-header" data-process="${escapeHtml(processName)}" style="padding:12px 16px; cursor:pointer; display:flex; justify-content:space-between; align-items:center; background:#252b32;">
+            html += `<div class="process-group ${groupRiskClass}">
+              <div class="process-group-header" data-process="${escapeHtml(processName)}">
                 <div>
-                  <div style="font-weight:600; font-size:0.95rem; color:#fff;">${escapeHtml(t('network.processGroup', { process: processName, count: groupConnections.length }))}</div>
-                  <div style="font-size:0.8rem; color:#888; margin-top:2px;">${escapeHtml(t('network.riskSummary', { safe: safeCount, unknown: unknownCount, malicious: maliciousCount }))}</div>
+                  <div class="process-group-title">${escapeHtml(t('network.processGroup', { process: processName, count: groupConnections.length }))}</div>
+                  <div class="process-group-meta">${escapeHtml(t('network.riskSummary', { safe: safeCount, unknown: unknownCount, malicious: maliciousCount }))}</div>
                 </div>
-                <div style="font-size:1.2rem; color:#888; transition:transform 0.2s;">${isExpanded ? '▼' : '▶'}</div>
+                <div class="process-group-caret">${isExpanded ? '▼' : '▶'}</div>
               </div>
-              <div class="process-group-connections" style="display:${isExpanded ? 'block' : 'none'}; padding:8px 0;">`;
+              <div class="process-group-connections" style="display:${isExpanded ? 'block' : 'none'};">`;
 
             for (const c of groupConnections) {
               html += this._renderConnectionRow(c, t, getState, firstDefined, this._simpleView);

@@ -139,14 +139,19 @@ function register(mainWindow, { processService, processInspector, processReputat
     if (!spikeForensics) throw new Error('Spike forensics is unavailable.');
     const request = options == null ? {} : asObject(options, 'spikes query');
     const requestedMin = request.windowMinutes == null ? 60 : Number(request.windowMinutes);
-    const windowMinutes = ALLOWED_SPIKE_WINDOWS.has(requestedMin) ? requestedMin : 60;
-    return spikeForensics.query({ windowMinutes });
+    if (!ALLOWED_SPIKE_WINDOWS.has(requestedMin)) {
+      throw new Error('Invalid spike window. Expected 15, 30, or 60 minutes.');
+    }
+    return spikeForensics.query({ windowMinutes: requestedMin });
   });
 
   ipcMain.handle('process:spikes:checkExecutable', (_event, filePath) => {
     if (typeof filePath !== 'string') return { ok: false, exists: false, reason: 'missing' };
     const trimmed = filePath.trim();
     if (!trimmed || trimmed.length > MAX_PATH_LENGTH || /[\r\n\0]/.test(trimmed) || !/^[A-Za-z]:[\\/]/.test(trimmed)) {
+      return { ok: false, exists: false, reason: 'missing' };
+    }
+    if (trimmed.split(/[\\/]+/).some((seg) => seg === '.' || seg === '..')) {
       return { ok: false, exists: false, reason: 'missing' };
     }
     const resolved = path.resolve(trimmed);

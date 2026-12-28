@@ -483,12 +483,18 @@ describe('IPC endpoints and vanished binary handling', () => {
       const qRes = await handlers.get('process:spikes:query')({}, { windowMinutes: 30 });
       assert.deepEqual(qRes, { ok: true, windowMinutes: 30 });
 
-      const qBad = await handlers.get('process:spikes:query')({}, { windowMinutes: 999 });
-      assert.deepEqual(qBad, { ok: true, windowMinutes: 60 });
+      await assert.rejects(
+        () => handlers.get('process:spikes:query')({}, { windowMinutes: 999 }),
+        /Invalid spike window/i
+      );
 
       const exists = await handlers.get('process:spikes:checkExecutable')({}, tmpExe);
       assert.equal(exists.ok, true);
       assert.equal(exists.exists, true);
+
+      const rawTraversalPath = `${tmpDir}\\..\\${path.basename(tmpDir)}\\updater.exe`;
+      const traversalCheck = await handlers.get('process:spikes:checkExecutable')({}, rawTraversalPath);
+      assert.deepEqual(traversalCheck, { ok: false, exists: false, reason: 'missing' });
 
       fs.unlinkSync(tmpExe);
       const gone = await handlers.get('process:spikes:checkExecutable')({}, tmpExe);

@@ -696,6 +696,31 @@ describe('doctor extension check', () => {
     assert.match(result.details || '', /manifest_version/);
   });
 
+  it('allows declarativeNetRequest while still rejecting forbidden DNR permissions', async () => {
+    const allowedManifest = {
+      ...validExtensionManifest(),
+      permissions: ['storage', 'alarms', 'activeTab', 'scripting', 'declarativeNetRequest'],
+    };
+    const allowedFiles = baseFiles({
+      [path.join(REPO, 'browser-extension', 'dist', 'chromium', 'manifest.json')]:
+        JSON.stringify(allowedManifest),
+    });
+    const okResult = await doctor.checkExtension(makeContext({ files: allowedFiles }));
+    assert.equal(okResult.status, 'pass');
+
+    const forbiddenManifest = {
+      ...validExtensionManifest(),
+      permissions: ['storage', 'declarativeNetRequestFeedback'],
+    };
+    const forbiddenFiles = baseFiles({
+      [path.join(REPO, 'browser-extension', 'dist', 'chromium', 'manifest.json')]:
+        JSON.stringify(forbiddenManifest),
+    });
+    const failResult = await doctor.checkExtension(makeContext({ files: forbiddenFiles }));
+    assert.equal(failResult.status, 'fail');
+    assert.match(failResult.details || '', /declarativeNetRequestFeedback/);
+  });
+
   it('fails when validation itself errors', async () => {
     const result = await doctor.checkExtension(
       makeContext({ fail: { readFileSync: new Error('disk unavailable') } })

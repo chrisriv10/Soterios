@@ -220,6 +220,7 @@ class PostUpdateDriftDetector {
       createdAt: latest.createdAt,
       displayName: latest.metadata?.displayName || 'Post-update drift re-apply',
       startupCount: Array.isArray(latest.metadata?.startupVaultIds) ? latest.metadata.startupVaultIds.length : 0,
+      untrackedStartupCount: Array.isArray(latest.metadata?.untrackedDisabledStartup) ? latest.metadata.untrackedDisabledStartup.length : 0,
       appxCount: Array.isArray(latest.metadata?.removedAppx) ? latest.metadata.removedAppx.length : 0,
       hasRestorePoint: Boolean(latest.metadata?.restorePoint),
       removedAppx: Array.isArray(latest.metadata?.removedAppx) ? latest.metadata.removedAppx : [],
@@ -433,6 +434,7 @@ class PostUpdateDriftDetector {
 
     const disabledStartup = [];
     const startupVaultIds = [];
+    const untrackedDisabledStartup = [];
     const failed = [];
 
     for (const item of startupTargets) {
@@ -443,7 +445,15 @@ class PostUpdateDriftDetector {
       const res = await this.toggleStartup(item, false);
       if (res && res.ok) {
         disabledStartup.push({ id: item.id, name: item.friendlyName, vaultId: res.vaultId || null });
-        if (res.vaultId) startupVaultIds.push(res.vaultId);
+        if (res.vaultId) {
+          startupVaultIds.push(res.vaultId);
+        } else {
+          untrackedDisabledStartup.push({ id: item.id, name: item.friendlyName });
+          this.logger.warn('Startup item disabled without Vault rollback ID during drift re-apply', {
+            id: item.id,
+            name: item.friendlyName,
+          });
+        }
       } else {
         failed.push({
           kind: 'startup',
@@ -481,7 +491,7 @@ class PostUpdateDriftDetector {
     }
 
     let checkpoint = null;
-    if ((startupVaultIds.length || removedAppx.length) && this.vault && typeof this.vault.recordDisabledItem === 'function') {
+    if ((startupVaultIds.length || untrackedDisabledStartup.length || removedAppx.length) && this.vault && typeof this.vault.recordDisabledItem === 'function') {
       const appliedAt = this.now();
       checkpoint = this.vault.recordDisabledItem({
         kind: DRIFT_CHECKPOINT_KIND,
@@ -492,11 +502,13 @@ class PostUpdateDriftDetector {
           previousBaseline: baseline,
           restorePoint,
           startupVaultIds,
+          untrackedDisabledStartup,
           removedAppx,
           appliedAt,
         },
         metadata: {
           startupVaultIds,
+          untrackedDisabledStartup,
           removedAppx,
           restorePoint,
           appliedAt,
@@ -516,6 +528,7 @@ class PostUpdateDriftDetector {
       restorePoint,
       removedAppx,
       disabledStartup,
+      untrackedDisabledStartup,
       failed,
       manualAppXNote: removedAppx.length > 0,
       afterScan,

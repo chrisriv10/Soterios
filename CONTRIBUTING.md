@@ -181,7 +181,7 @@ Soterios uses Node.js built-in test runner (`node:test`) for most unit tests, wi
 npm test
 ```
 
-This runs the Node test suite through `tests/node-test-runner.js`, followed by the Jest suites for `passwordTools`, `reportExport`, and `splashProgress`.
+This runs the Node test suite through `tests/node-test-runner.js`, followed by the Jest suites for `passwordTools`, `reportExport`, and `splashProgress`. On Windows, the standalone native-host check in `tests/browserExtension.test.js` requires running `npm run native-host:build` first.
 
 ### Run the Node test suite with forced exit
 

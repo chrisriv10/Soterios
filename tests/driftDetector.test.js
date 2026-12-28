@@ -329,4 +329,47 @@ describe('drift:rollback IPC contract', () => {
       Module._load = origLoad;
     }
   });
+
+  it('tracks startup disables that omit vaultId in untrackedDisabledStartup and warns honestly', async () => {
+    const warnings = [];
+    const env = makeEnv({
+      runWindowsDebloat: async () => ({ supported: true, packages: [] }),
+      runListStartupItems: async () => ({
+        items: [{
+          id: 'st-no-vault',
+          source: 'registry',
+          location: 'HKCU:\\Run',
+          name: 'Helper',
+          valueName: 'Helper',
+          friendlyName: 'Helper',
+          command: 'helper.exe',
+          enabled: true,
+          safetyGuidance: { tier: 'safe', canDisable: true },
+        }],
+      }),
+      logger: { info() {}, warn: (msg, meta) => warnings.push({ msg, meta }), error() {} },
+    });
+    env.detector.toggleStartup = async () => ({ ok: true });
+    try {
+      env.db.setSetting('tools.disabledStartupItems.v1', {
+        'st-no-vault': { id: 'st-no-vault', source: 'registry', location: 'HKCU:\\Run', name: 'Helper', valueName: 'Helper', friendlyName: 'Helper', command: 'helper.exe' },
+      });
+      env.detector.saveBaseline({ includeDisabledStartup: true });
+      env.db.setSetting('tools.disabledStartupItems.v1', {});
+
+      const res = await env.detector.reapply({
+        confirmed: true,
+        selectedStartupIds: ['st-no-vault'],
+        createRestorePoint: false,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.disabledStartup.length, 1);
+      assert.deepEqual(res.untrackedDisabledStartup, [{ id: 'st-no-vault', name: 'Helper' }]);
+      assert.equal(warnings.length, 1);
+      assert.ok(res.checkpointId);
+      assert.equal(env.detector.getLatestCheckpoint().untrackedStartupCount, 1);
+    } finally {
+      env.cleanup();
+    }
+  });
 });

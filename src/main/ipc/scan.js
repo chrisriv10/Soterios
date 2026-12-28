@@ -256,6 +256,10 @@ if (definitionState.isScanning) {
 
     const engineStatus = scanEngine.getStatus();
     if (engineStatus && (engineStatus.isScanning || engineStatus.isFolderWatchScanning)) return; // don't collide with any scan
+    if (clamEngine && clamEngine.isReady === false) {
+      logger.info('Deferring scheduled scan because ClamAV is not ready.');
+      return;
+    }
 
     const intervalMs = Math.max(1, Number(config.intervalHours) || 24) * 60 * 60 * 1000;
     const lastRunMs = config.lastRun ? new Date(config.lastRun).getTime() : 0;

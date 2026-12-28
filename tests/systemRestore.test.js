@@ -820,7 +820,9 @@ describe('child environment and logging hygiene (audit #4)', () => {
     const createEnv = seen[1];
     assert.equal(createEnv[DESCRIPTION_ENV_VAR], 'Env hygiene check');
     assert.equal(createEnv.SystemRoot, process.env.SystemRoot);
-    assert.equal(createEnv.Path, process.env.Path);
+    const pathKey = Object.keys(createEnv).find((k) => k.toLowerCase() === 'path');
+    assert.ok(pathKey, 'child env must inherit Path/PATH');
+    assert.equal(createEnv[pathKey], process.env.Path);
     assert.ok(!('SOTERIOS_RESTORE_DESC' in process.env), 'parent environment must stay clean');
   });
 

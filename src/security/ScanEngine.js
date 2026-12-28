@@ -203,6 +203,23 @@ class ScanEngine {
       // request's cancel intent, cancellation reason, and takeover flags
       // are never mutated by a call that does not own them.
       if (scanState.isScanning || this._userScanTakeoverPending) return { error: 'Scan already in progress' };
+    }
+
+    if (this.clamEngine && this.clamEngine.isReady === false) {
+      return {
+        success: false,
+        unavailable: true,
+        reason: 'clamav_not_ready',
+        error: 'ClamAV is not ready. The bundled scanner could not be found.',
+        filesScanned: 0,
+        threatsFound: 0,
+        completedTargets: [],
+        threats: [],
+        errors: []
+      };
+    }
+
+    if (!isFolderWatch) {
       // A user scan always takes priority: cancel any running folder-watch
       // scan so it never blocks the user, then wait for it to release the
       // ClamAV process before spawning our own clamscan.

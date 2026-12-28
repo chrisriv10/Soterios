@@ -269,6 +269,7 @@ window.Pages['dashboard'] = {
               <button class="btn btn-primary" id="btnQuickScan">${escapeHtml(t('dashboard.quickScan'))}</button>
               <button class="btn" id="btnFullScan">${escapeHtml(t('dashboard.fullScan'))}</button>
             </div>
+            <div id="clamavUnavailableNote" class="dashboard-inline-note" role="status" hidden></div>
           </div>
 
           <!-- Protection Status -->
@@ -1234,11 +1235,24 @@ async function loadWarnings() {
       }
     }
 
+    function setClamavUnavailableNotice(show) {
+      const noteEl = container.querySelector('#clamavUnavailableNote');
+      if (!noteEl) return;
+      if (show) {
+        noteEl.textContent = t('scanner.engineNotReady');
+        noteEl.hidden = false;
+      } else {
+        noteEl.textContent = '';
+        noteEl.hidden = true;
+      }
+    }
+
     async function restoreScanRunningState() {
       if (!hasView()) return;
       try {
         const status = await window.api.invoke('scan:status');
         if (!hasView()) return;
+        setClamavUnavailableNotice(Boolean(status && status.engine && status.engine.ready === false));
         if (status.scan && status.scan.isScanning) {
           setScanButtonsState(true);
         }
@@ -1254,10 +1268,14 @@ async function loadWarnings() {
     const THERMAL_REFRESH_MS = 15000;
     let thermalTimer = null;
     let diskTimer = null;
+    let thermalInFlight = false;
+    let diskInFlight = false;
     let pageHidden = Boolean(typeof document !== 'undefined' && document.hidden);
     const formatTempC = (value) => `${value.toFixed(1)}°C`;
     async function refreshThermal() {
       if (!hasView() || !container.querySelector('#thermalCpu')) return;
+      if (thermalInFlight) return;
+      thermalInFlight = true;
       try {
         const snapshot = await window.api.invoke('system:thermalSnapshot');
         if (!hasView()) return;
@@ -1296,6 +1314,7 @@ async function loadWarnings() {
         if (cpuEl) cpuEl.textContent = `${t('thermal.cpu')}: ${t('thermal.unavailable')}`;
         if (gpusEl) gpusEl.textContent = `${t('thermal.gpu')}: ${t('thermal.unavailable')}`;
       } finally {
+        thermalInFlight = false;
         if (hasView() && !pageHidden && container.querySelector('#thermalCpu')) {
           thermalTimer = setTimeout(refreshThermal, THERMAL_REFRESH_MS);
         }
@@ -1395,6 +1414,8 @@ async function loadWarnings() {
     }
     async function refreshDiskHealth() {
       if (!hasView() || !container.querySelector('#diskHealthSummary')) return;
+      if (diskInFlight) return;
+      diskInFlight = true;
       try {
         const snapshot = await window.api.invoke('system:diskHealthSnapshot');
         if (!hasView()) return;
@@ -1403,6 +1424,7 @@ async function loadWarnings() {
         if (!hasView()) return;
         renderDiskHealth({ disks: [], available: false, sampledAt: null });
       } finally {
+        diskInFlight = false;
         if (hasView() && !pageHidden && container.querySelector('#diskHealthSummary')) {
           diskTimer = setTimeout(refreshDiskHealth, DISK_HEALTH_REFRESH_MS);
         }
@@ -1559,9 +1581,12 @@ try {
         setScanButtonsState(true);
         try {
           const res = await window.api.invoke('scan:quick');
-          if (res.error) {
+          if (res && res.unavailable) {
+            setClamavUnavailableNotice(true);
+          } else if (res && res.error) {
             alert(res.error);
           } else if (container.querySelector('#lastScanTime')) {
+            setClamavUnavailableNotice(false);
             await loadLastScan();
           }
         } catch (e) {
@@ -1577,9 +1602,12 @@ try {
         setScanButtonsState(true);
         try {
           const res = await window.api.invoke('scan:full');
-          if (res.error) {
+          if (res && res.unavailable) {
+            setClamavUnavailableNotice(true);
+          } else if (res && res.error) {
             alert(res.error);
           } else if (container.querySelector('#lastScanTime')) {
+            setClamavUnavailableNotice(false);
             await loadLastScan();
           }
         } catch (e) {

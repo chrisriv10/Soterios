@@ -5367,3 +5367,53 @@ body.setup-mode .app-shell { display: block; }
   font-size: 0.8rem;
 }
 .fw-app-rule-notice.is-error { border-color: var(--danger); color: var(--danger); }
+
+.process-group {
+  display: block;
+  margin-bottom: 12px;
+  border: 1px solid var(--glass-border);
+  border-left: 4px solid var(--accent-primary);
+  border-radius: 8px;
+  background: var(--bg-surface);
+  overflow: hidden;
+}
+.process-group.is-safe { border-left-color: var(--ok); }
+.process-group.is-unknown { border-left-color: var(--warn); }
+.process-group.is-malicious { border-left-color: var(--danger); }
+.process-group-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+  background: var(--bg-surface-hover);
+  color: var(--text-main);
+  cursor: pointer;
+}
+.process-group-title {
+  font-weight: 600;
+  font-size: 0.95rem;
+  color: var(--text-main);
+}
+.process-group-meta {
+  font-size: 0.8rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.process-group-caret {
+  font-size: 1.05rem;
+  color: var(--text-muted);
+  flex-shrink: 0;
+}
+.process-group-connections { padding: 8px 0; }
+
+.dashboard-inline-note {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--glass-border);
+  background: var(--bg-surface-hover);
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  line-height: 1.4;
+}

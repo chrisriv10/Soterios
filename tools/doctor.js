@@ -47,7 +47,7 @@ const FALLBACK_SKIP_ENV_VAR = 'SOTERIOS_SKIP_CLAMAV';
 const FALLBACK_FORCE_ENV_VAR = 'SOTERIOS_FORCE_CLAMAV';
 const PROCESS_HELPER_NAME = 'soterios-process-inspector.exe';
 const NATIVE_HOST_NAME = 'SoteriosNativeHost.exe';
-const EXTENSION_ALLOWED_PERMISSIONS = new Set(['storage', 'alarms', 'activeTab', 'scripting']);
+const EXTENSION_ALLOWED_PERMISSIONS = new Set(['storage', 'alarms', 'activeTab', 'scripting', 'declarativeNetRequest']);
 const CLAMAV_DEFINITION_NAMES = [
   'main.cvd',
   'daily.cvd',
