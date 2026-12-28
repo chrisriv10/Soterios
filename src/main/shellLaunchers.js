@@ -23,6 +23,7 @@ const WINDOWS_UTILITIES = new Map([
 
 const TRUSTED_GITHUB_DESTINATIONS = new Set([
   'https://github.com/chrisriv10/Soterios',
+  'https://github.com/chrisriv10',
   'https://github.com/chrisriv10/Soterios/wiki',
   'https://github.com/chrisriv10/Soterios/wiki/Troubleshooting',
   'https://github.com/chrisriv10/Soterios/issues',
@@ -31,7 +32,32 @@ const TRUSTED_GITHUB_DESTINATIONS = new Set([
   'https://github.com/chrisriv10/Soterios/discussions/categories/general',
   'https://github.com/chrisriv10/Soterios/security/advisories/new',
   'https://github.com/chrisriv10/Soterios/blob/main/SECURITY.md',
-  'https://github.com/chrisriv10/Soterios/releases/latest'
+  'https://github.com/chrisriv10/Soterios/releases/latest',
+  'https://github.com/chrisriv10/Soterios/graphs/contributors',
+  'https://github.com/chrisriv10/Soterios/blob/main/THIRD_PARTY_NOTICES.md',
+  'https://github.com/chrisriv10/Soterios/blob/main/LICENSE',
+  'https://github.com/abi-kramer',
+  'https://github.com/AliMahmoudDev',
+  'https://github.com/anujvishwakarma07',
+  'https://github.com/challenge456',
+  'https://github.com/monapdx',
+  'https://github.com/a7hu-15',
+  'https://github.com/persianflower',
+  'https://github.com/chrisriv-10',
+  'https://github.com/chrisriv10/Soterios/commit/46ee002d983c1e924f311addd3c8b55616c429df',
+  'https://github.com/divyakrishnaraj0806-maker',
+  'https://github.com/honeykokane2008',
+  'https://github.com/Huzaifa-Jamil',
+  'https://github.com/jay23606',
+  'https://github.com/LouisDeconinck',
+  'https://github.com/schvarts1',
+  'https://github.com/mikevillari',
+  'https://github.com/ifauzeee',
+  'https://github.com/gojocodes-all',
+  'https://github.com/rohitbhamare-hub',
+  'https://github.com/roshanbhamare-svg',
+  'https://github.com/RTCreations',
+  'https://github.com/kragent66-glitch'
 ]);
 
 function failure(error, fallback) {

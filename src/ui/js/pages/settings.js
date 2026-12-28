@@ -333,6 +333,11 @@ window.Pages.settings = {
           <div style="font-size:0.9rem; line-height:1.8;">
             <div><strong>Soterios</strong> v${escapeHtml(appInfo.version || '1.5.0')}</div>
             <div style="color:var(--text-muted); margin-top:8px;">${escapeHtml(t('settings.aboutDesc'))}</div>
+            <button class="credits-launch" id="creditsLaunchBtn" type="button" aria-haspopup="dialog">
+              <svg class="credits-launch-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3.5 19v-1.2A4.8 4.8 0 0 1 8.3 13h1.4a4.8 4.8 0 0 1 4.8 4.8V19M16 5.3a3 3 0 0 1 0 5.7m1.7 2.2a4.8 4.8 0 0 1 2.8 4.4V19" stroke-linecap="round"/></svg>
+              <span class="credits-launch-copy"><strong>${escapeHtml(t('settings.credits.title'))}</strong><small>${escapeHtml(t('settings.credits.description'))}</small></span>
+              <span class="credits-launch-arrow" aria-hidden="true">↗</span>
+            </button>
             <div style="margin-top:8px;">
               <a href="https://github.com/chrisriv10/Soterios" id="githubLink" style="color:var(--accent-primary); text-decoration:none;">${escapeHtml(t('settings.githubRepo'))}</a>
             </div>
@@ -372,6 +377,16 @@ window.Pages.settings = {
         window.api.invoke('shell:openExternal', 'https://github.com/chrisriv10/Soterios');
       });
     }
+
+    const creditsLaunchBtn = container.querySelector('#creditsLaunchBtn');
+    creditsLaunchBtn?.addEventListener('click', () => {
+      window.SoteriosCreditsModal?.open({
+        data: window.SoteriosCredits,
+        t,
+        trigger: creditsLaunchBtn,
+        openExternal: (url) => window.api.invoke('shell:openExternal', url)
+      });
+    });
 
     container.querySelectorAll('[data-feedback-category]').forEach((button) => {
       button.addEventListener('click', async () => {

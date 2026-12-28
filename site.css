@@ -450,6 +450,27 @@ summary:focus-visible {
 .fine-print { color: #66747e; font-size: .88rem; }
 
 .section-system { background: var(--paper-raised); }
+.section-film { background: #101920; }
+:root[data-theme="light"] .section-film { background: #182630; }
+.film-heading { margin-bottom: clamp(2rem, 5vw, 4rem); }
+.film-heading h2 {
+  max-width: 850px;
+  margin: 0;
+  font-size: clamp(3rem, 6.3vw, 6.5rem);
+  font-weight: 430;
+  letter-spacing: -.07em;
+  line-height: .99;
+}
+.film-frame {
+  overflow: hidden;
+  margin: 0;
+  border: 1px solid rgba(216, 233, 245, .2);
+  border-radius: 14px;
+  background: #070c10;
+  box-shadow: var(--shadow-soft), 0 1px rgba(255, 255, 255, .1) inset;
+}
+.film-frame video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #070c10; }
+.film-frame figcaption { padding: .75rem 1rem; border-top: 1px solid var(--night-line); color: var(--night-muted); font-size: .82rem; }
 .section-heading-narrow { max-width: 850px; }
 .section-heading-narrow h2 {
   max-width: 780px;
@@ -636,6 +657,7 @@ summary:focus-visible {
   .section-heading-split,
   .open-layout,
   .download-layout { grid-template-columns: 1fr; gap: 1.4rem; }
+  .film-heading h2 { font-size: clamp(2.85rem, 12.2vw, 4.75rem); }
   .section-heading { margin-bottom: 2.6rem; }
   .section-heading h2,
   .showcase-heading h2,
