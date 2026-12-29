@@ -855,7 +855,7 @@
   "firewall.ruleDelete": "Sil",
   "firewall.confirmDeleteRule": "Kural \"{name}\" silinsin mi?",
   "firewall.exportSuccess": "{count} Soterios yönetimli kural(lar) şuraya aktarıldı:\n{path}",
-  "firewall.importPrompt": "İçe aktarılan bir kural zaten varsa, çakışma işleme seçin:\natla / üzerine yaz / yeniden adlandır",
+  "firewall.importPrompt": "İçe aktarılan bir kural zaten varsa, çakışma işleme seçin:\nskip / overwrite / rename",
   "firewall.importSuccess": "İçe aktarma tamamlandı.\nOluşturulan: {created}\nAtlanan: {skipped}\nÜzerine yazılan: {overwritten}\nYeniden adlandırılan: {renamed}",
   "firewall.importErrors": "\nHatalar:\n- {errors}",
   "firewall.perimeterDetail": "Ne görüyorum?",

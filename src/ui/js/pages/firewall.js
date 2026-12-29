@@ -985,7 +985,8 @@ window.Pages['firewall'] = {
   },
 
   _friendlyError(e, fallback) {
-    let raw = (e && e.message) || String(e || '');
+    const t = (key, vars) => window.I18n?.t(key, vars) ?? key;
+    let raw = String(e?.message ?? e ?? '');
     raw = raw.replace(/^Error invoking remote method '[^']*':\s*/i, '');
     raw = raw.replace(/^Error:\s*/i, '');
     if (!raw || raw.length > 160 || /\bat line:|exception calling|\bstack\b/i.test(raw)) {
@@ -1731,6 +1732,7 @@ window.Pages['firewall'] = {
   },
 
   _wireImportExport(container) {
+    const t = (key, vars) => window.I18n?.t(key, vars) ?? key;
     const exportBtn = container.querySelector('#exportFirewallRulesBtn');
     const importBtn = container.querySelector('#importFirewallRulesBtn');
     if (exportBtn) {
@@ -1739,9 +1741,9 @@ window.Pages['firewall'] = {
         try {
           const res = await window.api.invoke('firewall:exportRules');
           if (!res || res.canceled) return;
-          alert(`Exported ${res.count} Soterios-managed rule(s) to:\n${res.path}`);
+          alert(t('firewall.exportSuccess', { count: res.count, path: res.path }));
         } catch (e) {
-          alert(this._friendlyError(e, 'Failed to export firewall rules.'));
+          alert(this._friendlyError(e, t('common.failed')));
         } finally {
           exportBtn.disabled = false;
         }
@@ -1749,10 +1751,7 @@ window.Pages['firewall'] = {
     }
     if (importBtn) {
       importBtn.addEventListener('click', async () => {
-        const choice = window.prompt(
-          'If an imported rule already exists, choose conflict handling:\nskip / overwrite / rename',
-          'skip'
-        );
+        const choice = window.prompt(t('firewall.importPrompt'), 'skip');
         if (choice === null) return;
         const onConflict = ['skip', 'overwrite', 'rename'].includes(String(choice).trim().toLowerCase())
           ? String(choice).trim().toLowerCase()
@@ -1762,15 +1761,14 @@ window.Pages['firewall'] = {
           const res = await window.api.invoke('firewall:importRules', { onConflict });
           if (!res || res.canceled) return;
           const errNote = res.errors && res.errors.length
-            ? `\nErrors:\n- ${res.errors.slice(0, 5).join('\n- ')}`
+            ? t('firewall.importErrors', { errors: res.errors.slice(0, 5).join('\n- ') })
             : '';
-          alert(
-            `Import finished.\nCreated: ${res.created}\nSkipped: ${res.skipped}\nOverwritten: ${res.overwritten}\nRenamed: ${res.renamed}${errNote}`
-          );
+          const { created, skipped, overwritten, renamed } = res;
+          alert(t('firewall.importSuccess', { created, skipped, overwritten, renamed }) + errNote);
           await this._initRuleList(container);
           this._refreshSummary(container);
         } catch (e) {
-          alert(this._friendlyError(e, 'Failed to import firewall rules.'));
+          alert(this._friendlyError(e, t('common.failed')));
         } finally {
           importBtn.disabled = false;
         }
@@ -1927,6 +1925,7 @@ window.Pages['firewall'] = {
   },
 
   async _initRuleList(container) {
+    const t = (key, vars) => window.I18n?.t(key, vars) ?? key;
     const listEl = container.querySelector('#ruleListContainer');
     if (!listEl) return;
 
@@ -1940,7 +1939,7 @@ window.Pages['firewall'] = {
       }
       this._applyRuleFilters(container);
     } catch (e) {
-      listEl.innerHTML = `<div class="empty-state">Error loading rules: ${escapeHtml(this._friendlyError(e, 'Unable to load rules.'))}</div>`;
+      listEl.innerHTML = `<div class="empty-state">${escapeHtml(t('firewall.error', { error: this._friendlyError(e) }))}</div>`;
     }
   },
 
