@@ -24,7 +24,17 @@ const FEED_ALARM = 'soterios-feed-update-v2';
 const RETENTION_ALARM = 'soterios-history-retention-v2';
 const NATIVE_HOST = 'com.soterios.credential_safety';
 const DESKTOP_NOTICE_COOLDOWN_MS = 10 * 60 * 1000;
-const desktopNoticeTimes = new Map<string, number>();
+const DESKTOP_NOTICE_COOLDOWN_KEY = 'desktopNoticeTimesV2';
+const MAX_DESKTOP_NOTICE_ENTRIES = 200;
+
+export const CONTENT_SCRIPT_REQUEST_TYPES = new Set([
+  'GET_CONTENT_STATE',
+  'CHECK_SITE',
+  'CHECK_FORM_DESTINATION',
+  'CHECK_PASSWORD',
+  'CHECK_REUSE',
+  'CONTINUE_ONCE',
+]);
 
 let ready = initialize();
 
@@ -64,6 +74,31 @@ async function syncContentScriptRegistration(enabled: boolean): Promise<void> {
 
 function randomRequestId(prefix = 'evt'): string {
   return `${prefix}_${crypto.randomUUID().replace(/-/g, '')}`;
+}
+
+export function isExtensionPageSender(sender: chrome.runtime.MessageSender): boolean {
+  const runtimeId = chrome.runtime.id;
+  if (!runtimeId || sender.id !== runtimeId || typeof sender.url !== 'string') return false;
+  const extensionOrigin = `chrome-extension://${runtimeId}`;
+  const extensionPrefix = `${extensionOrigin}/`;
+  try {
+    const parsed = new URL(sender.url);
+    // Use protocol + host (which includes any port) rather than parsed.origin
+    // because non-special schemes return "null" in Node's WHATWG URL parser.
+    if (parsed.protocol !== 'chrome-extension:' || parsed.host !== runtimeId || !sender.url.startsWith(extensionPrefix)) {
+      return false;
+    }
+  } catch (_) {
+    return false;
+  }
+  if (sender.origin !== undefined && sender.origin !== extensionOrigin) return false;
+  // options.html, onboarding.html, and activity.html open in extension tabs,
+  // so sender.tab is populated for them. Reject tab senders only when tab.url
+  // is missing or outside this extension's exact origin.
+  if (sender.tab !== undefined) {
+    if (typeof sender.tab?.url !== 'string' || !sender.tab.url.startsWith(extensionPrefix)) return false;
+  }
+  return true;
 }
 
 function senderAllowed(sender: chrome.runtime.MessageSender): boolean {
@@ -152,16 +187,61 @@ function eventFromVerdict(verdict: ProtectionVerdict, domain: string): Protectio
   };
 }
 
+export function pruneDesktopNoticeTimes(
+  raw: unknown,
+  now = Date.now()
+): { entries: Record<string, number>; changed: boolean } {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : {};
+  const sourceKeys = Object.keys(source);
+  const valid: Array<[string, number]> = [];
+  let changed = !raw || typeof raw !== 'object' || Array.isArray(raw);
+  for (const key of sourceKeys) {
+    const timestamp = source[key];
+    if (typeof timestamp !== 'number' || !Number.isFinite(timestamp)
+      || now - timestamp >= DESKTOP_NOTICE_COOLDOWN_MS || timestamp > now + 60_000) {
+      changed = true;
+      continue;
+    }
+    valid.push([key, timestamp]);
+  }
+  valid.sort((a, b) => b[1] - a[1]);
+  if (valid.length > MAX_DESKTOP_NOTICE_ENTRIES) {
+    changed = true;
+    valid.length = MAX_DESKTOP_NOTICE_ENTRIES;
+  }
+  const entries: Record<string, number> = {};
+  for (const [key, timestamp] of valid) entries[key] = timestamp;
+  return { entries, changed };
+}
+
+let desktopNoticeQueue: Promise<void> = Promise.resolve();
+const inFlightDesktopNotices = new Set<string>();
+let permissionReconcileQueue: Promise<void> = Promise.resolve();
+
+function withDesktopNoticeQueue<T>(task: () => Promise<T>): Promise<T> {
+  const run = desktopNoticeQueue.then(task, task);
+  desktopNoticeQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
 async function notifyDesktop(event: ProtectionEvent, settings: SettingsV2): Promise<void> {
   if (!settings.desktop.sharingEnabled) return;
   const permitted = await chrome.permissions.contains({ permissions: ['nativeMessaging'] });
   if (!permitted) return;
   const key = `${event.category}|${event.severity}|${event.domain}|${[...event.reasonCodes].sort().join(',')}`;
-  const now = Date.now();
-  for (const [priorKey, timestamp] of desktopNoticeTimes) {
-    if (now - timestamp >= DESKTOP_NOTICE_COOLDOWN_MS) desktopNoticeTimes.delete(priorKey);
-  }
-  if (desktopNoticeTimes.has(key)) return;
+  const shouldSend = await withDesktopNoticeQueue(async () => {
+    const now = Date.now();
+    const stored = await chrome.storage.session.get(DESKTOP_NOTICE_COOLDOWN_KEY);
+    const { entries: noticeTimes, changed } = pruneDesktopNoticeTimes(stored[DESKTOP_NOTICE_COOLDOWN_KEY], now);
+    if (changed) await chrome.storage.session.set({ [DESKTOP_NOTICE_COOLDOWN_KEY]: noticeTimes });
+    if (Object.prototype.hasOwnProperty.call(noticeTimes, key)) return false;
+    if (inFlightDesktopNotices.has(key)) return false;
+    inFlightDesktopNotices.add(key);
+    return true;
+  });
+  if (!shouldSend) return;
   try {
     await chrome.runtime.sendNativeMessage(NATIVE_HOST, {
       protocol: 2, requestId: randomRequestId('native'), type: 'REPORT_FINDING',
@@ -170,8 +250,23 @@ async function notifyDesktop(event: ProtectionEvent, settings: SettingsV2): Prom
         ...(event.prevalenceCount ? { prevalenceCount: event.prevalenceCount } : {})
       }
     });
-    desktopNoticeTimes.set(key, now);
-  } catch (_) {}
+    await withDesktopNoticeQueue(async () => {
+      const now = Date.now();
+      const stored = await chrome.storage.session.get(DESKTOP_NOTICE_COOLDOWN_KEY);
+      const { entries: fresh } = pruneDesktopNoticeTimes(stored[DESKTOP_NOTICE_COOLDOWN_KEY], now);
+      const next = pruneDesktopNoticeTimes({ ...fresh, [key]: now }, now).entries;
+      await chrome.storage.session.set({ [DESKTOP_NOTICE_COOLDOWN_KEY]: next });
+    });
+  } catch (_) {
+    await withDesktopNoticeQueue(async () => {
+      const now = Date.now();
+      const stored = await chrome.storage.session.get(DESKTOP_NOTICE_COOLDOWN_KEY);
+      const { entries: fresh, changed } = pruneDesktopNoticeTimes(stored[DESKTOP_NOTICE_COOLDOWN_KEY], now);
+      if (changed) await chrome.storage.session.set({ [DESKTOP_NOTICE_COOLDOWN_KEY]: fresh });
+    });
+  } finally {
+    inFlightDesktopNotices.delete(key);
+  }
 }
 
 async function updateSettingsFromPayload(payload: unknown): Promise<SettingsV2> {
@@ -218,6 +313,9 @@ async function updateSettingsFromPayload(payload: unknown): Promise<SettingsV2> 
 }
 
 async function handleRequest(request: RuntimeRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  if (!isExtensionPageSender(sender) && !CONTENT_SCRIPT_REQUEST_TYPES.has(request.type)) {
+    throw Object.assign(new Error('This request is restricted to extension pages.'), { code: 'INVALID_SENDER' });
+  }
   const settings = await getSettings();
   switch (request.type) {
     case 'GET_SETTINGS':
@@ -381,10 +479,10 @@ async function handleRequest(request: RuntimeRequest, sender: chrome.runtime.Mes
       if (location.incognito) throw Object.assign(new Error('Site exceptions are unavailable in incognito.'), { code: 'PERMISSION_REQUIRED' });
       const normalized = normalizeExceptionHostname(payload.hostname);
       if (!normalized) throw Object.assign(new Error('A valid hostname is required.'), { code: 'INVALID_MESSAGE' });
-      // When the request comes from a page tab, the exception must name that
-      // tab's exact host: the renderer may not invent arbitrary hostnames.
-      // The options page has no tab URL, so its removals rely on normalization.
-      if (location.url && sender.tab?.url) {
+      // Only extension pages reach this handler; options.html runs in an
+      // extension tab with a chrome-extension:// URL, so lock hostnames only
+      // when sender.tab.url is an http(s) page URL.
+      if (location.url && sender.tab?.url && exceptionHostnameFromUrl(sender.tab.url) !== null) {
         const tabHost = exceptionHostnameFromUrl(location.url);
         if (tabHost !== normalized) {
           throw Object.assign(new Error('Site exception does not match the current tab.'), { code: 'INVALID_MESSAGE' });
@@ -479,24 +577,63 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 });
 
 chrome.permissions.onRemoved.addListener((permissions) => {
-  if (!permissions.origins?.some((origin) => CONTENT_ORIGINS.includes(origin))) return;
-  void (async () => {
-    const hasAllSites = await chrome.permissions.contains({ origins: CONTENT_ORIGINS });
-    if (!hasAllSites) {
-      const settings = await getSettings();
-      settings.continuousAccess = false;
-      await setSettings(settings);
-      await syncContentScriptRegistration(false);
+  const removedOrigins = permissions.origins || [];
+  const removedPermissions = permissions.permissions || [];
+  const touchesContent = removedOrigins.some((origin) => CONTENT_ORIGINS.includes(origin));
+  const touchesNative = removedPermissions.includes('nativeMessaging');
+  const touchedProviders = (Object.keys(PROVIDERS) as Array<keyof typeof PROVIDERS>).filter((id) => (
+    removedOrigins.some((origin) => (PROVIDERS[id].origins as readonly string[]).includes(origin))
+  ));
+  if (!touchesContent && !touchesNative && !touchedProviders.length) return;
+  const run = permissionReconcileQueue.then(async () => {
+    await ready;
+    const settings = await getSettings();
+    let changed = false;
+    if (touchesContent) {
+      const hasAllSites = await chrome.permissions.contains({ origins: CONTENT_ORIGINS });
+      if (!hasAllSites) {
+        if (settings.continuousAccess) {
+          settings.continuousAccess = false;
+          changed = true;
+        }
+        await syncContentScriptRegistration(false);
+      }
     }
-  })();
+    if (touchesNative) {
+      const hasNative = await chrome.permissions.contains({ permissions: ['nativeMessaging'] });
+      if (!hasNative && settings.desktop.sharingEnabled) {
+        settings.desktop.sharingEnabled = false;
+        changed = true;
+      }
+    }
+    for (const id of touchedProviders) {
+      const hasOrigin = await chrome.permissions.contains({ origins: [...PROVIDERS[id].origins] });
+      if (!hasOrigin) {
+        cancelProvider(id);
+        if (settings.onlineServices[id]) {
+          settings.onlineServices[id] = false;
+          changed = true;
+        }
+      }
+    }
+    if (changed) await setSettings(settings);
+  });
+  permissionReconcileQueue = run.then(() => undefined, () => undefined);
 });
+
+async function clearTabBypasses(tabId: number): Promise<void> {
+  const stored = await chrome.storage.session.get(null);
+  const keys = Object.keys(stored).filter((key) => key.startsWith(`bypass:${tabId}:`));
+  if (keys.length) await chrome.storage.session.remove(keys);
+}
 
 chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
   if (!changeInfo.url) return;
-  void chrome.storage.session.get(null).then((stored) => {
-    const keys = Object.keys(stored).filter((key) => key.startsWith(`bypass:${tabId}:`));
-    if (keys.length) return chrome.storage.session.remove(keys);
-  });
+  void clearTabBypasses(tabId);
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void clearTabBypasses(tabId);
 });
 
 chrome.storage.onChanged.addListener((changes, area) => {

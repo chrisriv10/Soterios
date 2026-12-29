@@ -29,7 +29,9 @@ describe('browser extension password-field control', () => {
   it('keeps repeated site checks from resending the same desktop advisory', () => {
     const backgroundSource = fs.readFileSync(path.join(__dirname, '..', 'browser-extension', 'src', 'background.ts'), 'utf8');
     assert.match(backgroundSource, /DESKTOP_NOTICE_COOLDOWN_MS = 10 \* 60 \* 1000/);
-    assert.match(backgroundSource, /const desktopNoticeTimes = new Map/);
-    assert.match(backgroundSource, /if \(desktopNoticeTimes\.has\(key\)\) return/);
+    assert.match(backgroundSource, /DESKTOP_NOTICE_COOLDOWN_KEY = 'desktopNoticeTimesV2'/);
+    assert.match(backgroundSource, /chrome\.storage\.session\.get\(DESKTOP_NOTICE_COOLDOWN_KEY\)/);
+    assert.match(backgroundSource, /chrome\.storage\.session\.set\(\{ \[DESKTOP_NOTICE_COOLDOWN_KEY\]: next \}\)/);
+    assert.match(backgroundSource, /if \(Object\.prototype\.hasOwnProperty\.call\(noticeTimes, key\)\)/);
   });
 });

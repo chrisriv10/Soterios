@@ -91,21 +91,54 @@ export function migrateSettings(local: Record<string, unknown>, sync: Record<str
   };
 }
 
+function stableValue(value: unknown): string {
+  const normalize = (entry: unknown): unknown => {
+    if (Array.isArray(entry)) return entry.map(normalize);
+    if (entry && typeof entry === 'object') {
+      const sorted: Record<string, unknown> = {};
+      for (const key of Object.keys(entry as Record<string, unknown>).sort()) {
+        const child = (entry as Record<string, unknown>)[key];
+        if (child !== undefined) sorted[key] = normalize(child);
+      }
+      return sorted;
+    }
+    return entry;
+  };
+  return JSON.stringify(normalize(value));
+}
+
+function valuesEqual(left: unknown, right: unknown): boolean {
+  return stableValue(left) === stableValue(right);
+}
+
 export async function initializeStorage(): Promise<{ settings: SettingsV2; display: DisplaySettings }> {
   if (chrome.storage.local.setAccessLevel) {
     await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   }
   const [local, sync] = await Promise.all([chrome.storage.local.get(null), chrome.storage.sync.get(null)]);
   const migrated = migrateSettings(local, sync);
-  await Promise.all([
-    chrome.storage.local.set({
-      [SETTINGS_KEY]: migrated.settings,
-      [PROVIDER_SECRETS_KEY]: { googleSafeBrowsingKey: migrated.googleKey }
-    }),
-    chrome.storage.sync.set({ [DISPLAY_KEY]: migrated.display })
-  ]);
-  if (migrated.deleteLocalKeys.length) await chrome.storage.local.remove(migrated.deleteLocalKeys);
-  if (migrated.deleteSyncKeys.length) await chrome.storage.sync.remove(migrated.deleteSyncKeys);
+  const localUpdates: Record<string, unknown> = {};
+  const nextSecrets = { googleSafeBrowsingKey: migrated.googleKey };
+  if (!Object.prototype.hasOwnProperty.call(local, SETTINGS_KEY) || !valuesEqual(local[SETTINGS_KEY], migrated.settings)) {
+    localUpdates[SETTINGS_KEY] = migrated.settings;
+  }
+  if (!Object.prototype.hasOwnProperty.call(local, PROVIDER_SECRETS_KEY) || !valuesEqual(local[PROVIDER_SECRETS_KEY], nextSecrets)) {
+    localUpdates[PROVIDER_SECRETS_KEY] = nextSecrets;
+  }
+  const syncUpdates: Record<string, unknown> = {};
+  if (!Object.prototype.hasOwnProperty.call(sync, DISPLAY_KEY) || !valuesEqual(sync[DISPLAY_KEY], migrated.display)) {
+    syncUpdates[DISPLAY_KEY] = migrated.display;
+  }
+  const writes: Promise<unknown>[] = [];
+  if (Object.keys(localUpdates).length) writes.push(chrome.storage.local.set(localUpdates));
+  if (Object.keys(syncUpdates).length) writes.push(chrome.storage.sync.set(syncUpdates));
+  if (writes.length) await Promise.all(writes);
+  const removals: Promise<unknown>[] = [];
+  const deleteLocal = migrated.deleteLocalKeys.filter((key) => Object.prototype.hasOwnProperty.call(local, key));
+  const deleteSync = migrated.deleteSyncKeys.filter((key) => Object.prototype.hasOwnProperty.call(sync, key));
+  if (deleteLocal.length) removals.push(chrome.storage.local.remove(deleteLocal));
+  if (deleteSync.length) removals.push(chrome.storage.sync.remove(deleteSync));
+  if (removals.length) await Promise.all(removals);
   return { settings: migrated.settings, display: migrated.display };
 }
 

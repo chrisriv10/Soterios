@@ -218,17 +218,32 @@ document.getElementById('history-enabled')!.addEventListener('change', (event) =
 document.getElementById('save-google-key')!.addEventListener('click', async () => { const input = document.getElementById('google-key') as HTMLInputElement; try { await send('SET_GOOGLE_KEY', { key: input.value }); input.value = ''; showProviderMessage('Google Safe Browsing key saved in trusted local extension storage.'); } catch (error) { showProviderMessage(error instanceof Error ? error.message : String(error), true); } });
 document.getElementById('desktop-sharing')!.addEventListener('change', (event) => {
   const input = event.target as HTMLInputElement;
-  const permissionRequest = input.checked
+  const checking = input.checked;
+  const permissionRequest = checking
     ? chrome.permissions.request({ permissions: ['nativeMessaging'] })
-    : chrome.permissions.remove({ permissions: ['nativeMessaging'] }).then(() => true);
-  void permissionRequest.then(async (granted) => {
-    if (input.checked && !granted) { input.checked = false; return; }
-    await update({ desktop: { sharingEnabled: input.checked } });
-    setText('desktop-message', input.checked ? 'Minimal findings can be forwarded over the local named-pipe bridge.' : 'Desktop integration is optional and currently disabled.');
-  }).catch((error) => {
-    input.checked = false;
-    showProviderMessage(error instanceof Error ? error.message : String(error), true);
-  });
+    : chrome.permissions.remove({ permissions: ['nativeMessaging'] });
+  void (async () => {
+    let ok: boolean;
+    try {
+      ok = await permissionRequest;
+    } catch (error) {
+      input.checked = !checking;
+      showProviderMessage(error instanceof Error ? error.message : String(error), true);
+      return;
+    }
+    if (checking && !ok) { input.checked = false; return; }
+    if (!checking && !ok) {
+      input.checked = true;
+      showProviderMessage('Could not remove the nativeMessaging permission.', true);
+      return;
+    }
+    try {
+      await update({ desktop: { sharingEnabled: checking } });
+      setText('desktop-message', checking ? 'Minimal findings can be forwarded over the local named-pipe bridge.' : 'Desktop integration is optional and currently disabled.');
+    } catch (error) {
+      showProviderMessage(error instanceof Error ? error.message : String(error), true);
+    }
+  })();
 });
 document.getElementById('export-history')!.addEventListener('click', async () => downloadJson('soterios-findings.json', await send('EXPORT_HISTORY')));
 document.getElementById('clear-history')!.addEventListener('click', async () => { if (confirm('Delete all local Soterios finding history?')) { await send('CLEAR_HISTORY'); showProviderMessage('Local finding history deleted.'); } });
