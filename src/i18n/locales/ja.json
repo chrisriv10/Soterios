@@ -1243,6 +1243,7 @@
   "common.disable": "無効化",
   "common.enable": "有効化",
   "common.minimize": "最小化",
+  "common.restore": "復元",
   "common.maximize": "最大化",
   "common.back": "戻る",
   "common.next": "次へ",

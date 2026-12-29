@@ -1243,6 +1243,7 @@
   "common.disable": "禁用",
   "common.enable": "启用",
   "common.minimize": "最小化",
+  "common.restore": "恢复",
   "common.maximize": "最大化",
   "common.back": "返回",
   "common.next": "下一步",

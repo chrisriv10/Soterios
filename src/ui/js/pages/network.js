@@ -1129,7 +1129,7 @@ async _renderAsync(container, t) {
       html += `<div>
         <h3 style="margin:0; font-size:1rem; display:flex; align-items:center; gap:8px;">
           ${escapeHtml(t('network.vpnTitle'))}
-          <button class="card-minimize-btn" data-card-id="vpn" title="${vpnMin ? 'Restore' : 'Minimize'}" style="background:none; border:none; cursor:pointer; color:var(--text-dim); font-size:1rem; padding:0 4px; line-height:1; transition:transform 0.2s;" aria-label="${vpnMin ? 'Restore' : 'Minimize'}">${vpnMin ? '&#9660;' : '&#9650;'}</button>
+          <button class="card-minimize-btn" data-card-id="vpn" title="${escapeHtml(vpnMin ? t('common.restore') : t('common.minimize'))}" style="background:none; border:none; cursor:pointer; color:var(--text-dim); font-size:1rem; padding:0 4px; line-height:1; transition:transform 0.2s;" aria-label="${escapeHtml(vpnMin ? t('common.restore') : t('common.minimize'))}">${vpnMin ? '&#9660;' : '&#9650;'}</button>
         </h3>`;
       if (!vpnMin) {
         html += `<div class="page-subtitle" style="font-size:0.8rem;">${escapeHtml(t('network.vpnSubtitle'))}</div>`;
@@ -1207,7 +1207,7 @@ async _renderAsync(container, t) {
       html += '<div style="flex:1 1 0; min-width:260px; display:flex; flex-direction:column;">';
       html += '<div class="card" style="padding:14px 16px; flex:1;">';
       const bwMin = this._minimized.has('bandwidth');
-      html += `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:${bwMin ? '0' : '10px'};"><h3 style="margin:0; font-size:1rem;">${escapeHtml(t('network.bandwidth'))}</h3><button class="card-minimize-btn" data-card-id="bandwidth" title="${bwMin ? 'Restore' : 'Minimize'}" style="background:none; border:none; cursor:pointer; color:var(--text-dim); font-size:1rem; padding:0 4px; line-height:1; transition:transform 0.2s;" aria-label="${bwMin ? 'Restore' : 'Minimize'}">${bwMin ? '&#9660;' : '&#9650;'}</button></div>`;
+      html += `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:${bwMin ? '0' : '10px'};"><h3 style="margin:0; font-size:1rem;">${escapeHtml(t('network.bandwidth'))}</h3><button class="card-minimize-btn" data-card-id="bandwidth" title="${escapeHtml(bwMin ? t('common.restore') : t('common.minimize'))}" style="background:none; border:none; cursor:pointer; color:var(--text-dim); font-size:1rem; padding:0 4px; line-height:1; transition:transform 0.2s;" aria-label="${escapeHtml(bwMin ? t('common.restore') : t('common.minimize'))}">${bwMin ? '&#9660;' : '&#9650;'}</button></div>`;
       if (!bwMin) {
         if (stats && stats.interfaces && stats.interfaces.length > 0) {
           html += '<div style="display:flex; flex-direction:column; gap:8px;">';
@@ -1232,7 +1232,7 @@ async _renderAsync(container, t) {
       html += '<div style="flex:1 1 0; min-width:260px; display:flex; flex-direction:column;">';
       html += '<div class="card" style="padding:14px 16px; flex:1;">';
       const csMin = this._minimized.has('connStates');
-      html += `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:${csMin ? '0' : '10px'};"><h3 style="margin:0; font-size:1rem;">${escapeHtml(t('network.connectionStates'))}</h3><button class="card-minimize-btn" data-card-id="connStates" title="${csMin ? 'Restore' : 'Minimize'}" style="background:none; border:none; cursor:pointer; color:var(--text-dim); font-size:1rem; padding:0 4px; line-height:1; transition:transform 0.2s;" aria-label="${csMin ? 'Restore' : 'Minimize'}">${csMin ? '&#9660;' : '&#9650;'}</button></div>`;
+      html += `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:${csMin ? '0' : '10px'};"><h3 style="margin:0; font-size:1rem;">${escapeHtml(t('network.connectionStates'))}</h3><button class="card-minimize-btn" data-card-id="connStates" title="${escapeHtml(csMin ? t('common.restore') : t('common.minimize'))}" style="background:none; border:none; cursor:pointer; color:var(--text-dim); font-size:1rem; padding:0 4px; line-height:1; transition:transform 0.2s;" aria-label="${escapeHtml(csMin ? t('common.restore') : t('common.minimize'))}">${csMin ? '&#9660;' : '&#9650;'}</button></div>`;
       if (!csMin) {
         if (stateTotal === 0) {
           html += `<div class="empty-state" style="font-size:0.85rem;">${connectionsFailed ? unavailable : escapeHtml(t('network.noConnectionData'))}</div>`;
@@ -1267,7 +1267,7 @@ async _renderAsync(container, t) {
       html += '<div style="flex:1 1 0; min-width:260px; display:flex; flex-direction:column;">';
       html += '<div class="card" style="padding:14px 16px; flex:1;">';
       const sfMin = this._minimized.has('secFlags');
-      html += `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:${sfMin ? '0' : '10px'};"><h3 style="margin:0; font-size:1rem;">${escapeHtml(t('network.securityFlags'))}</h3><button class="card-minimize-btn" data-card-id="secFlags" title="${sfMin ? 'Restore' : 'Minimize'}" style="background:none; border:none; cursor:pointer; color:var(--text-dim); font-size:1rem; padding:0 4px; line-height:1; transition:transform 0.2s;" aria-label="${sfMin ? 'Restore' : 'Minimize'}">${sfMin ? '&#9660;' : '&#9650;'}</button></div>`;
+      html += `<div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:${sfMin ? '0' : '10px'};"><h3 style="margin:0; font-size:1rem;">${escapeHtml(t('network.securityFlags'))}</h3><button class="card-minimize-btn" data-card-id="secFlags" title="${escapeHtml(sfMin ? t('common.restore') : t('common.minimize'))}" style="background:none; border:none; cursor:pointer; color:var(--text-dim); font-size:1rem; padding:0 4px; line-height:1; transition:transform 0.2s;" aria-label="${escapeHtml(sfMin ? t('common.restore') : t('common.minimize'))}">${sfMin ? '&#9660;' : '&#9650;'}</button></div>`;
       if (!sfMin && connectionsFailed && !connections) {
         html += `<div class="empty-state" role="status">${unavailable}</div>`;
       } else if (!sfMin) {
@@ -2111,7 +2111,7 @@ async renderAlertHits(content) {
           const ip = btn.getAttribute('data-alert-block');
           await window.api.invoke('firewall:createRule', { name: `Block IP ${ip} (Out)`, direction: 'Outbound', action: 'Block', remoteAddress: ip });
           await window.api.invoke('firewall:createRule', { name: `Block IP ${ip} (In)`, direction: 'Inbound', action: 'Block', remoteAddress: ip });
-          btn.textContent = 'Blocked';
+          btn.textContent = t('common.blocked');
           btn.disabled = true;
         } catch (e) {
           alert(e.message || String(e));

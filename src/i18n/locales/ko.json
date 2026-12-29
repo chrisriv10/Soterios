@@ -1243,6 +1243,7 @@
   "common.disable": "비활성화",
   "common.enable": "활성화",
   "common.minimize": "최소화",
+  "common.restore": "복원",
   "common.maximize": "최대화",
   "common.back": "뒤로",
   "common.next": "다음",

@@ -1265,6 +1265,7 @@
   "common.disable": "disable",
   "common.enable": "enable",
   "common.minimize": "Minimize",
+  "common.restore": "Restore",
   "common.maximize": "Maximize",
   "common.back": "Back",
   "common.next": "Next",
