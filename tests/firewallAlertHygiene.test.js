@@ -534,6 +534,15 @@ describe('firewall.js UI hygiene & safety invariants', () => {
     return sandbox.window.Pages.firewall;
   }
 
+  it('uses the localized error for empty, long and stack-like messages without a fallback', () => {
+    const page = loadFirewallPage();
+    assert.equal(page._friendlyError(new Error(''), ''), 'common.error');
+    assert.equal(page._friendlyError(new Error('x'.repeat(161))), 'common.error');
+    assert.equal(page._friendlyError(new Error('Stack trace')), 'common.error');
+    assert.equal(page._friendlyError(new Error('Stack trace'), 'fallback'), 'fallback');
+    assert.equal(page._friendlyError(new Error('Error: short message')), 'short message');
+  });
+
   it('keeps gaming switch unchecked by default, shows explicit expiry time, drops CommandLine fallback, and clears state on destroy', () => {
     const page = loadFirewallPage();
     assert.equal(page._findProcessPath({ CommandLine: 'C:\\evil\\app.exe --arg' }), null);

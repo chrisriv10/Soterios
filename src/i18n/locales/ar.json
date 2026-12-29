@@ -855,7 +855,7 @@
   "firewall.ruleDelete": "حذف",
   "firewall.confirmDeleteRule": "حذف القاعدة \"{name}\"؟",
   "firewall.exportSuccess": "تم تصدير {count} قاعدة(قواعد) مدارة بواسطة Soterios إلى:\n{path}",
-  "firewall.importPrompt": "إذا كانت القاعدة المستوردة موجودة بالفعل، اختر معالجة التعارض:\ntتخطي / استبدال / إعادة تسمية",
+  "firewall.importPrompt": "إذا كانت القاعدة المستوردة موجودة بالفعل، اختر معالجة التعارض:\nskip / overwrite / rename",
   "firewall.importSuccess": "اكتمل الاستيراد.\nتم الإنشاء: {created}\nتم التخطي: {skipped}\nتم الاستبدال: {overwritten}\nتمت إعادة التسمية: {renamed}",
   "firewall.importErrors": "\nالأخطاء:\n- {errors}",
   "firewall.perimeterDetail": "ماذا أرى؟",
