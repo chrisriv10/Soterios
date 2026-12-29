@@ -218,15 +218,21 @@ document.getElementById('history-enabled')!.addEventListener('change', (event) =
 document.getElementById('save-google-key')!.addEventListener('click', async () => { const input = document.getElementById('google-key') as HTMLInputElement; try { await send('SET_GOOGLE_KEY', { key: input.value }); input.value = ''; showProviderMessage('Google Safe Browsing key saved in trusted local extension storage.'); } catch (error) { showProviderMessage(error instanceof Error ? error.message : String(error), true); } });
 document.getElementById('desktop-sharing')!.addEventListener('change', (event) => {
   const input = event.target as HTMLInputElement;
-  const permissionRequest = input.checked
+  const checking = input.checked;
+  const permissionRequest = checking
     ? chrome.permissions.request({ permissions: ['nativeMessaging'] })
-    : chrome.permissions.remove({ permissions: ['nativeMessaging'] }).then(() => true);
-  void permissionRequest.then(async (granted) => {
-    if (input.checked && !granted) { input.checked = false; return; }
-    await update({ desktop: { sharingEnabled: input.checked } });
-    setText('desktop-message', input.checked ? 'Minimal findings can be forwarded over the local named-pipe bridge.' : 'Desktop integration is optional and currently disabled.');
+    : chrome.permissions.remove({ permissions: ['nativeMessaging'] });
+  void permissionRequest.then(async (ok) => {
+    if (checking && !ok) { input.checked = false; return; }
+    if (!checking && !ok) {
+      input.checked = true;
+      showProviderMessage('Could not remove the nativeMessaging permission.', true);
+      return;
+    }
+    await update({ desktop: { sharingEnabled: checking } });
+    setText('desktop-message', checking ? 'Minimal findings can be forwarded over the local named-pipe bridge.' : 'Desktop integration is optional and currently disabled.');
   }).catch((error) => {
-    input.checked = false;
+    input.checked = !checking;
     showProviderMessage(error instanceof Error ? error.message : String(error), true);
   });
 });

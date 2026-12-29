@@ -87,7 +87,7 @@ await writeFile(path.join(outputRoot, 'manifest.json'), `${JSON.stringify(manife
 const testRoot = path.join(extensionRoot, 'dist', 'test');
 await rm(testRoot, { recursive: true, force: true });
 await build({
-  entryPoints: ['contracts', 'settings', 'domains', 'credential', 'heuristics', 'history', 'feed', 'adblock', 'providers'].map((name) => path.join(sourceRoot, `${name}.ts`)),
+  entryPoints: ['contracts', 'settings', 'domains', 'credential', 'heuristics', 'history', 'feed', 'adblock', 'providers', 'background'].map((name) => path.join(sourceRoot, `${name}.ts`)),
   outdir: testRoot, bundle: true, format: 'cjs', platform: 'node', target: 'node20', legalComments: 'none', sourcemap: false, define: versionDefine
 });
 
