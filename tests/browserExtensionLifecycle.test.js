@@ -4,10 +4,12 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const vm = require('node:vm');
 
 const RUNTIME_ID = 'abcdefghijklmnopabcdefghijklmnop';
 const EXT_ORIGIN = `chrome-extension://${RUNTIME_ID}`;
 const DIST_TEST = path.join(__dirname, '..', 'browser-extension', 'dist', 'test');
+const OPTIONS_DIST_PATH = path.join(__dirname, '..', 'browser-extension', 'dist', 'chromium', 'options.js');
 const BACKGROUND_PATH = path.join(DIST_TEST, 'background.js');
 const SETTINGS_PATH = path.join(DIST_TEST, 'settings.js');
 
@@ -399,9 +401,213 @@ describe('MV3 service-worker lifecycle', () => {
     assert.equal(h.registeredScripts.has('soterios-protection-v2'), false);
   });
 
-  it('checks the boolean return value of permissions.remove in options.ts', () => {
+  it('checks the boolean return value of permissions.remove in options.ts', async () => {
     const optionsSource = fs.readFileSync(path.join(__dirname, '..', 'browser-extension', 'src', 'options.ts'), 'utf8');
     assert.doesNotMatch(optionsSource, /permissions\.remove\(\{ permissions: \['nativeMessaging'\] \}\)\.then\(\(\) => true\)/);
     assert.match(optionsSource, /if \(!checking && !ok\) \{[\s\S]*?input\.checked = true;/);
+
+    const optionsBundle = fs.readFileSync(OPTIONS_DIST_PATH, 'utf8');
+    const elements = new Map();
+    const getEl = (id) => {
+      if (!elements.has(id)) {
+        const listeners = {};
+        elements.set(id, {
+          id,
+          checked: id === 'desktop-sharing',
+          value: '',
+          textContent: '',
+          className: '',
+          hidden: true,
+          disabled: false,
+          dataset: {},
+          style: { setProperty() {} },
+          _listeners: listeners,
+          addEventListener(type, fn) { (listeners[type] ||= []).push(fn); },
+          appendChild() {},
+          append() {},
+          replaceChildren() {},
+          setAttribute() {},
+          querySelector() { return null; },
+        });
+      }
+      return elements.get(id);
+    };
+
+    let removeResult = async () => false;
+    let runtimeHandler = async (req) => {
+      if (req.type === 'GET_PROVIDER_DESCRIPTORS') return { protocol: 2, requestId: req.requestId, ok: true, payload: [] };
+      if (req.type === 'GET_ADBLOCK_STATE') return { protocol: 2, requestId: req.requestId, ok: true, payload: { available: true, enabled: false, blockAds: true, blockTrackers: true, adsActive: false, trackersActive: false, enabledRulesets: [] } };
+      return { protocol: 2, requestId: req.requestId, ok: true, payload: { settings: { onboarding: { disclosureVersion: 3, confirmedAt: null, reuseResetNoticePending: false }, credentialProtection: true, continuousAccess: false, adTrackerProtection: { enabled: false, blockAds: true, blockTrackers: true, disabledSites: {} }, onlineServices: { enabled: false, hibp: false, feed: false, googleSafeBrowsing: false }, history: { enabled: true, retentionDays: 30 }, desktop: { sharingEnabled: true }, sites: {} }, display: { theme: 'system', compactPopup: false }, hosts: [] } };
+    };
+
+    const sandbox = {
+      document: {
+        documentElement: { dataset: {} },
+        getElementById: getEl,
+        createElement: () => getEl(`tmp_${Math.random()}`),
+        querySelector: () => getEl('qs_dummy'),
+        querySelectorAll: () => [],
+      },
+      window: { confirm: () => false },
+      URL: { createObjectURL: () => 'blob:mock', revokeObjectURL: () => {} },
+      crypto: require('node:crypto').webcrypto,
+      TextEncoder,
+      chrome: {
+        runtime: {
+          id: RUNTIME_ID,
+          sendMessage: async (req) => runtimeHandler(req),
+        },
+        storage: { sync: { set: async () => {} } },
+        permissions: {
+          contains: async () => true,
+          request: async () => true,
+          remove: async () => removeResult(),
+        },
+      },
+      setTimeout,
+      clearTimeout,
+      console,
+    };
+    vm.runInNewContext(optionsBundle, sandbox, { filename: 'options.js' });
+    await flush();
+
+    const toggle = getEl('desktop-sharing');
+    const msg = getEl('provider-message');
+
+    // Case 1: permissions.remove() returns false -> toggle reverts to checked.
+    toggle.checked = false;
+    removeResult = async () => false;
+    toggle._listeners.change[0]({ target: toggle });
+    await flush();
+    assert.equal(toggle.checked, true);
+    assert.match(msg.textContent, /Could not remove/);
+
+    // Case 2: permissions.remove() succeeds (true), then update() fails -> toggle stays unchecked and error surfaces.
+    toggle.checked = false;
+    removeResult = async () => true;
+    runtimeHandler = async (req) => {
+      if (req.type === 'UPDATE_SETTINGS') {
+        return { protocol: 2, requestId: req.requestId, ok: false, error: { code: 'INTERNAL_ERROR', message: 'descriptor refresh failed' } };
+      }
+      return { protocol: 2, requestId: req.requestId, ok: true, payload: { hosts: [] } };
+    };
+    toggle._listeners.change[0]({ target: toggle });
+    await flush();
+    assert.equal(toggle.checked, false);
+    assert.match(msg.textContent, /descriptor refresh failed/);
+  });
+
+  it('does not delete legacy keys when migration writes reject', async () => {
+    const h = createHarness({
+      local: { safeBrowsingApiKey: 'legacy_key_value_123' },
+      sync: { theme: 'dark' },
+    });
+    const origSet = h.local.set.bind(h.local);
+    let failOnce = true;
+    h.local.set = async (items) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('quota exceeded');
+      }
+      return origSet(items);
+    };
+    globalThis.chrome = h.chromeMock;
+    delete require.cache[require.resolve(SETTINGS_PATH)];
+    const { initializeStorage, PROVIDER_SECRETS_KEY } = require(SETTINGS_PATH);
+
+    await assert.rejects(() => initializeStorage(), /quota exceeded/);
+    assert.equal(h.local.calls.remove, 0);
+    assert.equal(h.sync.calls.remove, 0);
+    assert.equal(h.local.backing.safeBrowsingApiKey, 'legacy_key_value_123');
+    assert.equal(h.sync.backing.theme, 'dark');
+
+    // Retry succeeds and migrates + deletes legacy keys cleanly.
+    await initializeStorage();
+    assert.equal(h.local.backing[PROVIDER_SECRETS_KEY].googleSafeBrowsingKey, 'legacy_key_value_123');
+    assert.equal('safeBrowsingApiKey' in h.local.backing, false);
+    assert.equal('theme' in h.sync.backing, false);
+  });
+
+  it('preserves concurrent cooldown entries for different keys and deduplicates overlapping same-key sends', async () => {
+    const h = createHarness({
+      permissions: ['nativeMessaging'],
+      local: {
+        settingsV2: {
+          version: 2,
+          onboarding: { disclosureVersion: 3, confirmedAt: '2026-01-01T00:00:00.000Z', reuseResetNoticePending: false },
+          continuousAccess: true,
+          credentialProtection: true,
+          adTrackerProtection: { enabled: false, blockAds: true, blockTrackers: true, disabledSites: {} },
+          onlineServices: { enabled: false, hibp: false, feed: false, googleSafeBrowsing: false },
+          history: { enabled: true, retentionDays: 30 },
+          desktop: { sharingEnabled: true },
+          sites: {},
+        },
+      },
+    });
+    const pending = [];
+    h.chromeMock.runtime.sendNativeMessage = (host, message) => new Promise((resolve) => {
+      h.nativeMessages.push({ host, message });
+      pending.push(() => resolve({ ok: true }));
+    });
+    h.loadBackground();
+    await flush();
+
+    const senderA = { id: RUNTIME_ID, url: 'http://1.2.3.4/login', origin: 'http://1.2.3.4', tab: { id: 21, url: 'http://1.2.3.4/login', incognito: false } };
+    const senderB = { id: RUNTIME_ID, url: 'http://5.6.7.8/login', origin: 'http://5.6.7.8', tab: { id: 22, url: 'http://5.6.7.8/login', incognito: false } };
+
+    // Fire A (twice concurrently) and B concurrently before any native reply resolves.
+    const pA1 = h.sendRuntime('CHECK_SITE', {}, senderA);
+    const pA2 = h.sendRuntime('CHECK_SITE', {}, senderA);
+    const pB = h.sendRuntime('CHECK_SITE', {}, senderB);
+    await flush();
+
+    // Same-key overlap sent only once; different-key overlap sent concurrently.
+    assert.equal(h.nativeMessages.length, 2);
+    // Resolve B before A to exercise out-of-order merge.
+    pending[1]();
+    pending[0]();
+    await Promise.all([pA1, pA2, pB]);
+
+    assert.equal(Object.keys(h.session.backing.desktopNoticeTimesV2).length, 2);
+    // Both keys are now suppressed within the cooldown window.
+    await h.sendRuntime('CHECK_SITE', {}, senderA);
+    await h.sendRuntime('CHECK_SITE', {}, senderB);
+    assert.equal(h.nativeMessages.length, 2);
+  });
+
+  it('serializes concurrent permissions.onRemoved read-check-write updates', async () => {
+    const h = createHarness({
+      permissions: [],
+      origins: [],
+      local: {
+        settingsV2: {
+          version: 2,
+          onboarding: { disclosureVersion: 3, confirmedAt: '2026-01-01T00:00:00.000Z', reuseResetNoticePending: false },
+          continuousAccess: false,
+          credentialProtection: true,
+          adTrackerProtection: { enabled: false, blockAds: true, blockTrackers: true, disabledSites: {} },
+          onlineServices: { enabled: true, hibp: true, feed: true, googleSafeBrowsing: false },
+          history: { enabled: true, retentionDays: 30 },
+          desktop: { sharingEnabled: false },
+          sites: {},
+        },
+      },
+    });
+    const origGet = h.local.get.bind(h.local);
+    h.local.get = async (keys) => {
+      const value = await origGet(keys);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      return value;
+    };
+    h.loadBackground();
+    await flush();
+
+    h.listeners.onPermissionsRemoved[0]({ origins: ['https://api.pwnedpasswords.com/*'] });
+    h.listeners.onPermissionsRemoved[0]({ origins: ['https://chrisriv10.github.io/*'] });
+    await new Promise((resolve) => setTimeout(resolve, 120));
+
+    assert.equal(h.local.backing.settingsV2.onlineServices.hibp, false);
+    assert.equal(h.local.backing.settingsV2.onlineServices.feed, false);
   });
 });

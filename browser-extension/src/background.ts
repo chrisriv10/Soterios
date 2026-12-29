@@ -216,18 +216,32 @@ export function pruneDesktopNoticeTimes(
   return { entries, changed };
 }
 
+let desktopNoticeQueue: Promise<void> = Promise.resolve();
+const inFlightDesktopNotices = new Set<string>();
+let permissionReconcileQueue: Promise<void> = Promise.resolve();
+
+function withDesktopNoticeQueue<T>(task: () => Promise<T>): Promise<T> {
+  const run = desktopNoticeQueue.then(task, task);
+  desktopNoticeQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
 async function notifyDesktop(event: ProtectionEvent, settings: SettingsV2): Promise<void> {
   if (!settings.desktop.sharingEnabled) return;
   const permitted = await chrome.permissions.contains({ permissions: ['nativeMessaging'] });
   if (!permitted) return;
   const key = `${event.category}|${event.severity}|${event.domain}|${[...event.reasonCodes].sort().join(',')}`;
-  const now = Date.now();
-  const stored = await chrome.storage.session.get(DESKTOP_NOTICE_COOLDOWN_KEY);
-  const { entries: noticeTimes, changed } = pruneDesktopNoticeTimes(stored[DESKTOP_NOTICE_COOLDOWN_KEY], now);
-  if (Object.prototype.hasOwnProperty.call(noticeTimes, key)) {
+  const shouldSend = await withDesktopNoticeQueue(async () => {
+    const now = Date.now();
+    const stored = await chrome.storage.session.get(DESKTOP_NOTICE_COOLDOWN_KEY);
+    const { entries: noticeTimes, changed } = pruneDesktopNoticeTimes(stored[DESKTOP_NOTICE_COOLDOWN_KEY], now);
     if (changed) await chrome.storage.session.set({ [DESKTOP_NOTICE_COOLDOWN_KEY]: noticeTimes });
-    return;
-  }
+    if (Object.prototype.hasOwnProperty.call(noticeTimes, key)) return false;
+    if (inFlightDesktopNotices.has(key)) return false;
+    inFlightDesktopNotices.add(key);
+    return true;
+  });
+  if (!shouldSend) return;
   try {
     await chrome.runtime.sendNativeMessage(NATIVE_HOST, {
       protocol: 2, requestId: randomRequestId('native'), type: 'REPORT_FINDING',
@@ -236,10 +250,22 @@ async function notifyDesktop(event: ProtectionEvent, settings: SettingsV2): Prom
         ...(event.prevalenceCount ? { prevalenceCount: event.prevalenceCount } : {})
       }
     });
-    const next = pruneDesktopNoticeTimes({ ...noticeTimes, [key]: now }, now).entries;
-    await chrome.storage.session.set({ [DESKTOP_NOTICE_COOLDOWN_KEY]: next });
+    await withDesktopNoticeQueue(async () => {
+      const now = Date.now();
+      const stored = await chrome.storage.session.get(DESKTOP_NOTICE_COOLDOWN_KEY);
+      const { entries: fresh } = pruneDesktopNoticeTimes(stored[DESKTOP_NOTICE_COOLDOWN_KEY], now);
+      const next = pruneDesktopNoticeTimes({ ...fresh, [key]: now }, now).entries;
+      await chrome.storage.session.set({ [DESKTOP_NOTICE_COOLDOWN_KEY]: next });
+    });
   } catch (_) {
-    if (changed) await chrome.storage.session.set({ [DESKTOP_NOTICE_COOLDOWN_KEY]: noticeTimes });
+    await withDesktopNoticeQueue(async () => {
+      const now = Date.now();
+      const stored = await chrome.storage.session.get(DESKTOP_NOTICE_COOLDOWN_KEY);
+      const { entries: fresh, changed } = pruneDesktopNoticeTimes(stored[DESKTOP_NOTICE_COOLDOWN_KEY], now);
+      if (changed) await chrome.storage.session.set({ [DESKTOP_NOTICE_COOLDOWN_KEY]: fresh });
+    });
+  } finally {
+    inFlightDesktopNotices.delete(key);
   }
 }
 
@@ -559,7 +585,7 @@ chrome.permissions.onRemoved.addListener((permissions) => {
     removedOrigins.some((origin) => (PROVIDERS[id].origins as readonly string[]).includes(origin))
   ));
   if (!touchesContent && !touchesNative && !touchedProviders.length) return;
-  void (async () => {
+  const run = permissionReconcileQueue.then(async () => {
     await ready;
     const settings = await getSettings();
     let changed = false;
@@ -591,7 +617,8 @@ chrome.permissions.onRemoved.addListener((permissions) => {
       }
     }
     if (changed) await setSettings(settings);
-  })();
+  });
+  permissionReconcileQueue = run.then(() => undefined, () => undefined);
 });
 
 async function clearTabBypasses(tabId: number): Promise<void> {

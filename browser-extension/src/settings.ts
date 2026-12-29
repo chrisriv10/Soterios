@@ -132,11 +132,13 @@ export async function initializeStorage(): Promise<{ settings: SettingsV2; displ
   const writes: Promise<unknown>[] = [];
   if (Object.keys(localUpdates).length) writes.push(chrome.storage.local.set(localUpdates));
   if (Object.keys(syncUpdates).length) writes.push(chrome.storage.sync.set(syncUpdates));
+  if (writes.length) await Promise.all(writes);
+  const removals: Promise<unknown>[] = [];
   const deleteLocal = migrated.deleteLocalKeys.filter((key) => Object.prototype.hasOwnProperty.call(local, key));
   const deleteSync = migrated.deleteSyncKeys.filter((key) => Object.prototype.hasOwnProperty.call(sync, key));
-  if (deleteLocal.length) writes.push(chrome.storage.local.remove(deleteLocal));
-  if (deleteSync.length) writes.push(chrome.storage.sync.remove(deleteSync));
-  if (writes.length) await Promise.all(writes);
+  if (deleteLocal.length) removals.push(chrome.storage.local.remove(deleteLocal));
+  if (deleteSync.length) removals.push(chrome.storage.sync.remove(deleteSync));
+  if (removals.length) await Promise.all(removals);
   return { settings: migrated.settings, display: migrated.display };
 }
 
