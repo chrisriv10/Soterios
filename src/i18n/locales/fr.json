@@ -1243,6 +1243,7 @@
   "common.disable": "désactiver",
   "common.enable": "activer",
   "common.minimize": "Réduire",
+  "common.restore": "Restaurer",
   "common.maximize": "Agrandir",
   "common.back": "Retour",
   "common.next": "Suivant",

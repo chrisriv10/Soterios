@@ -17,7 +17,7 @@ function translate(key, vars = {}) {
 
 function makePage() {
   const sandbox = {
-    window: { Pages: {}, I18n: { t: translate } },
+    window: { Pages: {}, I18n: { t: translate }, api: { invoke: async () => ({}) } },
     document: { body: { contains: () => false } },
     escapeHtml: (value) => String(value ?? ''),
     clearInterval: () => {},
@@ -338,5 +338,36 @@ describe('network traffic history model', () => {
     const historyEnd = networkSource.indexOf('  async renderAlertHits(', historyStart);
     const historySource = networkSource.slice(historyStart, historyEnd);
     assert.equal(/#[\da-f]{6}\b|#[\da-f]{3}(?![\da-f])|rgba?\s*\(/i.test(historySource), false);
+  });
+});
+
+describe('localized network controls', () => {
+  it('uses locale keys for the card toggle buttons and the alert block button', async () => {
+    const page = makePage();
+    const btn = {
+      textContent: '',
+      disabled: false,
+      onclick: null,
+      getAttribute: (name) => (name === 'data-alert-block' ? '203.0.113.9' : null),
+    };
+    const content = { querySelectorAll: (sel) => (sel === '[data-alert-block]' ? [btn] : []) };
+    page.bindAlertActions(content);
+    await btn.onclick();
+    assert.equal(btn.textContent, 'common.blocked');
+    assert.equal(btn.disabled, true);
+    assert.equal((networkSource.match(/t\('common\.restore'\)/g) || []).length, 8);
+    assert.equal((networkSource.match(/t\('common\.minimize'\)/g) || []).length >= 4, true);
+    assert.equal(/title="\$\{[^}]*'Restore'/.test(networkSource), false);
+    assert.equal(/aria-label="\$\{[^}]*'Restore'/.test(networkSource), false);
+  });
+
+  it('defines common.restore in every locale with the localized restore label', () => {
+    const dir = path.join(__dirname, '..', 'src', 'i18n', 'locales');
+    for (const name of fs.readdirSync(dir).filter((f) => f.endsWith('.json'))) {
+      const locale = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+      assert.equal(locale['common.restore'], locale['quarantine.restore'], name);
+    }
+    const en = JSON.parse(fs.readFileSync(path.join(dir, 'en.json'), 'utf8'));
+    assert.equal(en['common.restore'], 'Restore');
   });
 });
