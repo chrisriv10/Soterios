@@ -33,25 +33,27 @@ const CUSTOM_BLOCK_ID_END = CUSTOM_BLOCK_ID_BASE + MAX_CUSTOM_BLOCKED_DOMAINS;
 export const CUSTOM_BLOCK_PRIORITY = 2000;
 
 // Dynamic-rule ID namespace reserved for opt-in HTTPS-Only upgrade and its
-// pure urlFilter local/private IP exclusions (zero regex).
+// RE2-safe numeric local/private IP exclusions.
 export const HTTPS_ONLY_RULE_ID = 201000;
 export const HTTPS_ONLY_EXCLUSION_ID_BASE = 201001;
 const HTTPS_ONLY_ID_END = 201100;
 export const HTTPS_ONLY_PRIORITY = 500;
 export const HTTPS_ONLY_EXCLUSION_PRIORITY = 600;
-const HTTP_FILTER_BASE = `|${['http:', '', ''].join('/')}`;
+const HTTP_SCHEME_PREFIX = ['http:', '', ''].join('/');
+const HTTP_FILTER_BASE = `|${HTTP_SCHEME_PREFIX}`;
+const HTTP_REGEX_BASE = `^${HTTP_SCHEME_PREFIX.replace(/\//g, '\\/')}`;
+const IPV4_OCTET = '(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])';
 export const HTTPS_ONLY_EXCLUDED_DOMAINS = ['localhost', 'local', 'lan', 'home.arpa', 'internal'] as const;
-export const HTTPS_ONLY_LOCAL_IP_PREFIXES: readonly string[] = [
-  '127.',
-  '10.',
-  '192.168.',
-  '169.254.',
-  ...Array.from({ length: 16 }, (_, i) => `172.${16 + i}.`),
-  '[::1]',
-  '[fc',
-  '[fd',
-  '[fe80:',
-].map((prefix) => `${HTTP_FILTER_BASE}${prefix}`);
+export const HTTPS_ONLY_LOCAL_IP_REGEXES: readonly string[] = [
+  `${HTTP_REGEX_BASE}(?:127\\.${IPV4_OCTET}\\.${IPV4_OCTET}\\.${IPV4_OCTET}|10\\.${IPV4_OCTET}\\.${IPV4_OCTET}\\.${IPV4_OCTET}|192\\.168\\.${IPV4_OCTET}\\.${IPV4_OCTET}|169\\.254\\.${IPV4_OCTET}\\.${IPV4_OCTET}|172\\.(?:1[6-9]|2[0-9]|3[01])\\.${IPV4_OCTET}\\.${IPV4_OCTET})(?::[0-9]+)?(?:/|$)`,
+  `${HTTP_REGEX_BASE}\\[(?:\\:\\:1|f[cd][0-9a-f]{0,2}:[0-9a-f:]*|fe80:[0-9a-f:]*)\\](?::[0-9]+)?(?:/|$)`,
+];
+
+export const ALL_CUSTOM_BLOCK_RESOURCE_TYPES = [
+  'main_frame', 'sub_frame', 'stylesheet', 'script', 'image', 'font',
+  'object', 'xmlhttprequest', 'ping', 'csp_report', 'media',
+  'websocket', 'webbundle', 'other',
+] as const;
 
 export const LOW_STATIC_RULE_HEADROOM = 1000;
 
@@ -85,6 +87,7 @@ export interface AdblockState {
   availableStaticRuleCount: number | null;
   lowHeadroom: boolean;
   quotaError?: boolean;
+  dynamicError?: boolean;
   timedPauses?: Array<{ hostname: string; expiresAt: number | null; createdAt: string }>;
 }
 
@@ -105,7 +108,7 @@ type SessionRulesApi = {
 };
 
 type DynamicRulesApi = {
-  getDynamicRules: () => Promise<Array<{ id?: unknown; priority?: unknown; action?: { type?: unknown } | null; condition?: { urlFilter?: unknown; requestDomains?: unknown; excludedRequestDomains?: unknown } | null }>>;
+  getDynamicRules: () => Promise<Array<{ id?: unknown; priority?: unknown; action?: { type?: unknown } | null; condition?: { urlFilter?: unknown; regexFilter?: unknown; resourceTypes?: unknown; isUrlFilterCaseSensitive?: unknown; requestDomains?: unknown; excludedRequestDomains?: unknown } | null }>>;
   updateDynamicRules: (options: { removeRuleIds?: number[]; addRules?: unknown[] }) => Promise<void>;
 };
 
@@ -322,7 +325,7 @@ export interface CustomBlockRule {
   id: number;
   priority: number;
   action: { type: 'block' };
-  condition: { requestDomains: [string] };
+  condition: { requestDomains: [string]; resourceTypes: string[] };
 }
 
 export function desiredCustomBlockRules(
@@ -341,7 +344,7 @@ export function desiredCustomBlockRules(
       id: CUSTOM_BLOCK_ID_BASE + index,
       priority: CUSTOM_BLOCK_PRIORITY,
       action: { type: 'block' },
-      condition: { requestDomains: [hostname] },
+      condition: { requestDomains: [hostname], resourceTypes: [...ALL_CUSTOM_BLOCK_RESOURCE_TYPES] },
     });
   });
   return rules;
@@ -358,7 +361,7 @@ export type HttpsOnlyRule =
     id: number;
     priority: number;
     action: { type: 'allow' };
-    condition: { urlFilter: string; resourceTypes: ['main_frame'] };
+    condition: { regexFilter: string; isUrlFilterCaseSensitive: false; resourceTypes: ['main_frame'] };
   };
 
 export function desiredHttpsOnlyRules(enabled: boolean): HttpsOnlyRule[] {
@@ -373,12 +376,12 @@ export function desiredHttpsOnlyRules(enabled: boolean): HttpsOnlyRule[] {
       excludedRequestDomains: [...HTTPS_ONLY_EXCLUDED_DOMAINS],
     },
   }];
-  HTTPS_ONLY_LOCAL_IP_PREFIXES.forEach((prefix, index) => {
+  HTTPS_ONLY_LOCAL_IP_REGEXES.forEach((regexFilter, index) => {
     rules.push({
       id: HTTPS_ONLY_EXCLUSION_ID_BASE + index,
       priority: HTTPS_ONLY_EXCLUSION_PRIORITY,
       action: { type: 'allow' },
-      condition: { urlFilter: prefix, resourceTypes: ['main_frame'] },
+      condition: { regexFilter, isUrlFilterCaseSensitive: false, resourceTypes: ['main_frame'] },
     });
   });
   return rules;
@@ -836,6 +839,7 @@ export interface AdblockSiteState {
   canQuickBlock: boolean;
   httpsOnly: boolean;
   adblockEnabled?: boolean;
+  adblockDesiredActive?: boolean;
 }
 
 // Narrow per-site state for the popup toggle. The hostname comes from the
@@ -846,7 +850,8 @@ export async function getAdblockSiteState(
   incognito: boolean,
   apiOverride?: AdblockApiOverride,
   tempPauses?: TempPauseMap | null,
-  now = Date.now()
+  now = Date.now(),
+  dynamicFailed = false
 ): Promise<AdblockSiteState> {
   const hostname = exceptionHostnameFromUrl(tabUrl);
   const snapshot = await getAdblockState(settings, apiOverride);
@@ -869,6 +874,7 @@ export async function getAdblockSiteState(
     canQuickBlock,
     httpsOnly: snapshot.httpsOnly,
     adblockEnabled: snapshot.enabled,
+    adblockDesiredActive: flagsOn,
   };
   if (!hostname || !snapshot.available || !anyLayerOn || incognito === true) {
     return { eligible: false, ...base };
@@ -897,6 +903,34 @@ export async function getAdblockSiteState(
   } catch (_) {
     verified = false;
   }
+  let dynamicMismatch = dynamicFailed;
+  if (customBlocked || snapshot.httpsOnly) {
+    const dynamicApi = resolveDynamicApi(apiOverride);
+    if (dynamicApi) {
+      try {
+        const dynamicRules = await dynamicApi.getDynamicRules();
+        const list = Array.isArray(dynamicRules) ? dynamicRules : [];
+        if (customBlocked) {
+          const hasBlockRule = list.some((rule) => (
+            isCustomBlockId(rule?.id)
+            && Array.isArray(rule?.condition?.requestDomains)
+            && rule.condition.requestDomains.includes(hostname)
+            && Array.isArray(rule?.condition?.resourceTypes)
+            && rule.condition.resourceTypes.includes('main_frame')
+          ));
+          if (!hasBlockRule) dynamicMismatch = true;
+        }
+        if (snapshot.httpsOnly) {
+          const hasHttpsRule = list.some((rule) => rule?.id === HTTPS_ONLY_RULE_ID);
+          if (!hasHttpsRule) dynamicMismatch = true;
+        }
+      } catch (_) {
+        dynamicMismatch = true;
+      }
+    } else if (apiOverride === undefined) {
+      dynamicMismatch = true;
+    }
+  }
   if (!verified) {
     return {
       eligible: true,
@@ -911,6 +945,7 @@ export async function getAdblockSiteState(
       canQuickBlock,
       httpsOnly: snapshot.httpsOnly,
       adblockEnabled: snapshot.enabled,
+      adblockDesiredActive: flagsOn,
     };
   }
   const [httpFilter, httpsFilter] = siteExceptionRuleFilters(hostname);
@@ -925,13 +960,14 @@ export async function getAdblockSiteState(
     disabledByUser,
     exceptionActive,
     protectionActive,
-    applyWarning: disabledByUser !== exceptionActive || pauseMismatch,
+    applyWarning: disabledByUser !== exceptionActive || pauseMismatch || dynamicMismatch,
     timedPause: pauseEntry ? { expiresAt: pauseEntry.expiresAt } : null,
     customBlocked,
     customBlockedOverriddenByException: customBlocked && (disabledByUser || exceptionActive),
     canQuickBlock,
     httpsOnly: snapshot.httpsOnly,
     adblockEnabled: snapshot.enabled,
+    adblockDesiredActive: flagsOn,
   };
 }
 

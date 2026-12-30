@@ -93,8 +93,9 @@ function renderAdblock(state: AdblockState | null): void {
   adsInput.disabled = view.controlsDisabled;
   trackersInput.disabled = view.controlsDisabled;
   const warning = document.getElementById('adblock-warning')!;
-  warning.hidden = !view.showApplyWarning;
-  if (view.showApplyWarning) warning.textContent = 'The settings could not be fully applied. Some ad or tracker requests may not be blocked.';
+  const showWarning = view.showApplyWarning || Boolean(state?.dynamicError);
+  warning.hidden = !showWarning;
+  if (showWarning) warning.textContent = 'The settings could not be fully applied. Some filtering rules may not be active.';
   const headroom = document.getElementById('adblock-headroom-warning');
   if (headroom) {
     const showHeadroom = Boolean(state && (state.quotaError || state.lowHeadroom));
@@ -203,7 +204,7 @@ function renderAdblockSite(state: AdblockSiteState | null): void {
     } else if (state.protectionActive) {
       pill.textContent = 'On';
       pill.className = 'status healthy';
-    } else if (!state.applyWarning && !state.adblockEnabled && (state.httpsOnly || state.customBlocked)) {
+    } else if (!state.applyWarning && !state.adblockDesiredActive && (state.httpsOnly || state.customBlocked)) {
       pill.textContent = 'On (custom)';
       pill.className = 'status healthy';
     } else {
@@ -248,19 +249,20 @@ async function updateAdblockSite(disabled: boolean): Promise<void> {
 async function setTimedSitePause(duration: '15m' | '1h' | 'session' | 'resume'): Promise<void> {
   if (adblockBusy || !adblockSiteHostname) return;
   adblockBusy = true;
+  let actionError: string | null = null;
   try {
     renderAdblockSite(await send<AdblockSiteState>('SET_TIMED_SITE_PAUSE', {
       hostname: adblockSiteHostname,
       duration,
     }));
   } catch (error) {
-    const note = document.getElementById('adblock-site-note');
-    if (note) {
-      note.hidden = false;
-      note.textContent = error instanceof Error ? error.message : String(error);
-    }
+    actionError = error instanceof Error ? error.message : String(error);
   } finally {
     await loadAdblock();
+    if (actionError) {
+      const note = document.getElementById('adblock-site-note');
+      if (note) { note.hidden = false; note.textContent = actionError; }
+    }
     adblockBusy = false;
   }
 }
@@ -268,19 +270,23 @@ async function setTimedSitePause(duration: '15m' | '1h' | 'session' | 'resume'):
 async function toggleQuickBlock(): Promise<void> {
   if (adblockBusy || !adblockQuickBlockHost) return;
   adblockBusy = true;
+  let actionError: string | null = null;
   try {
-    await send('SET_CUSTOM_BLOCKED_DOMAIN', {
+    const result = await send<{ ok?: boolean; error?: string }>('SET_CUSTOM_BLOCKED_DOMAIN', {
       hostname: adblockQuickBlockHost,
       blocked: !adblockQuickBlocked,
     });
-  } catch (error) {
-    const note = document.getElementById('adblock-site-note');
-    if (note) {
-      note.hidden = false;
-      note.textContent = error instanceof Error ? error.message : String(error);
+    if (result?.ok === false) {
+      actionError = result.error || 'Could not apply the domain block rule.';
     }
+  } catch (error) {
+    actionError = error instanceof Error ? error.message : String(error);
   } finally {
     await Promise.all([loadAdblock(), loadAdblockSite()]);
+    if (actionError) {
+      const note = document.getElementById('adblock-site-note');
+      if (note) { note.hidden = false; note.textContent = actionError; }
+    }
     adblockBusy = false;
   }
 }

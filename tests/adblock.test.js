@@ -810,7 +810,8 @@ describe('filtering controls: rule isolation, timed pauses, HTTPS-Only, blocklis
     HTTPS_ONLY_PRIORITY,
     HTTPS_ONLY_EXCLUSION_PRIORITY,
     HTTPS_ONLY_EXCLUDED_DOMAINS,
-    HTTPS_ONLY_LOCAL_IP_PREFIXES,
+    HTTPS_ONLY_LOCAL_IP_REGEXES,
+    ALL_CUSTOM_BLOCK_RESOURCE_TYPES,
     LOW_STATIC_RULE_HEADROOM,
     isLoopbackHost,
     normalizeBlockedDomainInput,
@@ -881,8 +882,8 @@ describe('filtering controls: rule isolation, timed pauses, HTTPS-Only, blocklis
     assert.ok(TEMP_PAUSE_ID_BASE + MAX_TEMP_PAUSES * 2 < CUSTOM_BLOCK_ID_BASE);
     assert.equal(CUSTOM_BLOCK_ID_BASE + MAX_CUSTOM_BLOCKED_DOMAINS, HTTPS_ONLY_RULE_ID);
     assert.equal(HTTPS_ONLY_EXCLUSION_ID_BASE, HTTPS_ONLY_RULE_ID + 1);
-    assert.ok(HTTPS_ONLY_EXCLUSION_ID_BASE + HTTPS_ONLY_LOCAL_IP_PREFIXES.length <= 201032);
-    assert.ok(MAX_CUSTOM_BLOCKED_DOMAINS + 1 + HTTPS_ONLY_LOCAL_IP_PREFIXES.length < 5000);
+    assert.ok(HTTPS_ONLY_EXCLUSION_ID_BASE + HTTPS_ONLY_LOCAL_IP_REGEXES.length <= 201032);
+    assert.ok(MAX_CUSTOM_BLOCKED_DOMAINS + 1 + HTTPS_ONLY_LOCAL_IP_REGEXES.length < 5000);
 
     assert.ok(SITE_EXCEPTION_PRIORITY > CUSTOM_BLOCK_PRIORITY);
     assert.ok(CUSTOM_BLOCK_PRIORITY > maxStatic);
@@ -946,7 +947,7 @@ describe('filtering controls: rule isolation, timed pauses, HTTPS-Only, blocklis
     assert.ok(mock.dynamic().some((r) => r.id === HTTPS_ONLY_RULE_ID));
   });
 
-  it('builds zero-regex HTTPS-Only upgrade and local/private exclusion rules', async () => {
+  it('builds HTTPS-Only upgrade and authority-anchored private-IP regex exclusions', async () => {
     assert.deepEqual(desiredHttpsOnlyRules(false), []);
     const rules = desiredHttpsOnlyRules(true);
     assert.equal(rules[0].id, HTTPS_ONLY_RULE_ID);
@@ -955,16 +956,49 @@ describe('filtering controls: rule isolation, timed pauses, HTTPS-Only, blocklis
     assert.equal(rules[0].condition.urlFilter, '|http://*');
     assert.deepEqual(rules[0].condition.resourceTypes, ['main_frame']);
     assert.deepEqual(rules[0].condition.excludedRequestDomains, [...HTTPS_ONLY_EXCLUDED_DOMAINS]);
-    assert.ok(rules.every((r) => !('regexFilter' in r.condition)));
 
     const exclusions = rules.slice(1);
-    assert.equal(exclusions.length, HTTPS_ONLY_LOCAL_IP_PREFIXES.length);
-    for (const expected of ['|http://127.', '|http://10.', '|http://192.168.', '|http://169.254.', '|http://172.16.', '|http://172.31.', '|http://[::1]', '|http://[fc', '|http://[fd', '|http://[fe80:']) {
-      assert.ok(exclusions.some((r) => r.condition.urlFilter === expected && r.priority === HTTPS_ONLY_EXCLUSION_PRIORITY && r.action.type === 'allow'), expected);
+    assert.equal(exclusions.length, HTTPS_ONLY_LOCAL_IP_REGEXES.length);
+    const regexes = exclusions.map((r) => {
+      assert.equal(r.priority, HTTPS_ONLY_EXCLUSION_PRIORITY);
+      assert.equal(r.action.type, 'allow');
+      assert.equal(r.condition.isUrlFilterCaseSensitive, false);
+      assert.deepEqual(r.condition.resourceTypes, ['main_frame']);
+      return new RegExp(r.condition.regexFilter, 'i');
+    });
+    const matchesPrivateIp = (url) => regexes.some((re) => re.test(url));
+    for (const priv of [
+      'http://127.0.0.1/',
+      'http://127.0.0.1:8080/app',
+      'http://10.0.0.1',
+      'http://192.168.1.1/',
+      'http://169.254.169.254/latest',
+      'http://172.16.0.1/',
+      'http://172.31.255.254:9000/',
+      'http://[::1]:8080/',
+      'http://[fc00::1]/',
+      'http://[fd12:3456::1]/',
+      'http://[FE80::1]/',
+    ]) {
+      assert.equal(matchesPrivateIp(priv), true, `expected private IP match: ${priv}`);
+    }
+    for (const pub of [
+      'http://10.public.example/',
+      'http://10.0.0.1.example.com/',
+      'http://172.16.example.com/',
+      'http://172.15.0.1/',
+      'http://172.32.0.1/',
+      'http://192.168.1.999/',
+      'http://[fc.example]/',
+      'http://example.com/',
+    ]) {
+      assert.equal(matchesPrivateIp(pub), false, `must still upgrade public URL: ${pub}`);
     }
 
     const foreign = { id: 77, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'foreign' } };
     const customRule = desiredCustomBlockRules({ 'bad.example': { createdAt: 'x' } })[0];
+    assert.ok(customRule.condition.resourceTypes.includes('main_frame'));
+    assert.deepEqual(customRule.condition.resourceTypes, [...ALL_CUSTOM_BLOCK_RESOURCE_TYPES]);
     const mock = fullMock({ dynamicRules: [foreign, customRule] });
     await syncHttpsOnlyUpgrade({ filteringControls: { httpsOnly: true, blockedDomains: {} } }, mock.api);
     assert.equal(mock.dynamic().length, 2 + rules.length);
@@ -1068,14 +1102,36 @@ describe('filtering controls: rule isolation, timed pauses, HTTPS-Only, blocklis
         ...desiredSiteExceptionRules(settings.adTrackerProtection.disabledSites),
         ...desiredTempPauseRules(pauses, now),
       ],
+      dynamicRules: desiredCustomBlockRules(settings.filteringControls.blockedDomains),
     });
     const state = await getAdblockSiteState('https://example.com/', settings, false, mock.api, pauses, now);
     assert.equal(state.eligible, true);
     assert.equal(state.customBlocked, true);
     assert.equal(state.customBlockedOverriddenByException, true);
     assert.equal(state.canQuickBlock, true);
+    assert.equal(state.adblockDesiredActive, false);
     assert.deepEqual(state.timedPause, { expiresAt: now + 15 * 60 * 1000 });
     assert.equal(state.applyWarning, false);
+
+    // Missing dynamic block rule or dynamicFailed surfaces applyWarning.
+    const missingDynMock = fullMock({
+      sessionRules: [
+        ...desiredSiteExceptionRules(settings.adTrackerProtection.disabledSites),
+        ...desiredTempPauseRules(pauses, now),
+      ],
+      dynamicRules: [],
+    });
+    const missingState = await getAdblockSiteState('https://example.com/', settings, false, missingDynMock.api, pauses, now);
+    assert.equal(missingState.applyWarning, true);
+
+    const catsOffSettings = {
+      adTrackerProtection: { enabled: true, blockAds: false, blockTrackers: false, disabledSites: {} },
+      filteringControls: { httpsOnly: true, blockedDomains: {} },
+    };
+    const catsOffMock = fullMock({ dynamicRules: desiredHttpsOnlyRules(true) });
+    const catsOffState = await getAdblockSiteState('https://example.com/', catsOffSettings, false, catsOffMock.api, {}, now);
+    assert.equal(catsOffState.adblockDesiredActive, false);
+    assert.equal(catsOffState.applyWarning, false);
 
     // Loopback hosts cannot be quick-blocked.
     const localState = await getAdblockSiteState('http://127.0.0.1:8080/', settings, false, mock.api, {}, now);

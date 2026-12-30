@@ -145,7 +145,7 @@ function showCustomBlockMessage(message: string, warning = false): void {
   element.className = `notice${warning ? ' warning' : ''}`;
 }
 
-async function renderCustomBlocklist(): Promise<void> {
+async function renderCustomBlocklist(overrideExceptions?: Set<string>): Promise<void> {
   const container = document.getElementById('custom-block-list');
   const countEl = document.getElementById('custom-block-count');
   if (!container) return;
@@ -158,8 +158,18 @@ async function renderCustomBlocklist(): Promise<void> {
   } catch (_) {
     hosts = [];
   }
+  let exceptionSet: Set<string>;
+  if (overrideExceptions) {
+    exceptionSet = overrideExceptions;
+  } else {
+    try {
+      const exRes = await send<{ hosts?: Array<{ hostname: string }> }>('GET_ADBLOCK_SITE_EXCEPTIONS');
+      exceptionSet = new Set((Array.isArray(exRes.hosts) ? exRes.hosts : []).map((h) => h.hostname));
+    } catch (_) {
+      exceptionSet = new Set(Object.keys(settings?.adTrackerProtection?.disabledSites || {}));
+    }
+  }
   if (countEl) countEl.textContent = `${hosts.length} / ${max}`;
-  const exceptions = settings?.adTrackerProtection?.disabledSites || {};
   container.replaceChildren();
   if (!hosts.length) {
     const empty = document.createElement('div');
@@ -175,7 +185,7 @@ async function renderCustomBlocklist(): Promise<void> {
     const title = document.createElement('h3');
     title.textContent = entry.hostname;
     copy.append(title);
-    if (Object.prototype.hasOwnProperty.call(exceptions, entry.hostname)) {
+    if (exceptionSet.has(entry.hostname)) {
       const meta = document.createElement('div');
       meta.className = 'history-meta';
       meta.textContent = 'Overridden by site exception above.';
@@ -187,8 +197,12 @@ async function renderCustomBlocklist(): Promise<void> {
     remove.setAttribute('aria-label', `Unblock ${entry.hostname}`);
     remove.addEventListener('click', async () => {
       try {
-        await send('SET_CUSTOM_BLOCKED_DOMAIN', { hostname: entry.hostname, blocked: false });
-        showCustomBlockMessage('');
+        const result = await send<{ ok?: boolean; error?: string }>('SET_CUSTOM_BLOCKED_DOMAIN', { hostname: entry.hostname, blocked: false });
+        if (result?.ok === false) {
+          showCustomBlockMessage(result.error || 'Could not remove the dynamic block rule.', true);
+        } else {
+          showCustomBlockMessage('');
+        }
       } catch (error) {
         showCustomBlockMessage(error instanceof Error ? error.message : String(error), true);
       }
@@ -213,7 +227,7 @@ async function updateAdblock(patch: { enabled?: boolean; blockAds?: boolean; blo
   }
 }
 
-async function renderAdblockSiteExceptions(): Promise<void> {
+async function renderAdblockSiteExceptions(): Promise<Set<string>> {
   const container = document.getElementById('adblock-sites-list')!;
   let hosts: Array<{ hostname: string }> = [];
   try {
@@ -222,13 +236,21 @@ async function renderAdblockSiteExceptions(): Promise<void> {
   } catch (_) {
     hosts = [];
   }
+  const hostSet = new Set(hosts.map((entry) => entry.hostname));
+  if (settings?.adTrackerProtection) {
+    const nextDisabled: Record<string, { createdAt: string }> = {};
+    for (const host of hostSet) {
+      nextDisabled[host] = settings.adTrackerProtection.disabledSites?.[host] || { createdAt: new Date(0).toISOString() };
+    }
+    settings.adTrackerProtection.disabledSites = nextDisabled;
+  }
   container.replaceChildren();
   if (!hosts.length) {
     const empty = document.createElement('div');
     empty.className = 'empty';
     empty.textContent = 'None.';
     container.appendChild(empty);
-    return;
+    return hostSet;
   }
   for (const entry of hosts) {
     const row = document.createElement('div');
@@ -247,13 +269,14 @@ async function renderAdblockSiteExceptions(): Promise<void> {
       } catch (_) {
         // Fall through to refresh for authoritative state.
       }
-      await renderAdblockSiteExceptions();
-      await renderCustomBlocklist();
+      const exceptionHosts = await renderAdblockSiteExceptions();
+      await renderCustomBlocklist(exceptionHosts);
       await renderAdblockOptions();
     });
     row.append(copy, remove);
     container.appendChild(row);
   }
+  return hostSet;
 }
 
 async function refresh(): Promise<void> {
@@ -267,8 +290,8 @@ async function refresh(): Promise<void> {
   (document.getElementById('grant-continuous') as HTMLButtonElement).hidden = hasContinuous; (document.getElementById('revoke-continuous') as HTMLButtonElement).hidden = !hasContinuous;
   renderProviders(await send<ProviderDescriptor[]>('GET_PROVIDER_DESCRIPTORS')); renderSites(); renderThemes();
   await renderAdblockOptions();
-  await renderAdblockSiteExceptions();
-  await renderCustomBlocklist();
+  const exceptionHosts = await renderAdblockSiteExceptions();
+  await renderCustomBlocklist(exceptionHosts);
   if (!settings.onboarding.confirmedAt) showProviderMessage('Online requests remain suspended until you confirm the first-run disclosure.', true);
 }
 
