@@ -798,6 +798,302 @@ describe('adblock site state', () => {
   });
 });
 
+describe('filtering controls: rule isolation, timed pauses, HTTPS-Only, blocklist, headroom', () => {
+  const {
+    TEMP_PAUSE_ID_BASE,
+    MAX_TEMP_PAUSES,
+    CUSTOM_BLOCK_ID_BASE,
+    CUSTOM_BLOCK_PRIORITY,
+    MAX_CUSTOM_BLOCKED_DOMAINS,
+    HTTPS_ONLY_RULE_ID,
+    HTTPS_ONLY_EXCLUSION_ID_BASE,
+    HTTPS_ONLY_PRIORITY,
+    HTTPS_ONLY_EXCLUSION_PRIORITY,
+    HTTPS_ONLY_EXCLUDED_DOMAINS,
+    HTTPS_ONLY_LOCAL_IP_PREFIXES,
+    LOW_STATIC_RULE_HEADROOM,
+    isLoopbackHost,
+    normalizeBlockedDomainInput,
+    setCustomBlockedDomain,
+    applyFilteringControlsPatch,
+    pruneTempPauses,
+    desiredTempPauseRules,
+    desiredCustomBlockRules,
+    desiredHttpsOnlyRules,
+    syncTempPauses,
+    syncCustomBlocklist,
+    syncHttpsOnlyUpgrade,
+    getStaticRuleHeadroom,
+  } = require('../browser-extension/dist/test/adblock.js');
+  const { normalizeFilteringControls } = require('../browser-extension/dist/test/settings.js');
+
+  function fullMock(initial = {}) {
+    let enabled = [...(initial.enabledRulesets || [])];
+    let sessionRules = (initial.sessionRules || []).map((r) => ({ ...r }));
+    let dynamicRules = (initial.dynamicRules || []).map((r) => ({ ...r }));
+    let availableStatic = initial.availableStaticRuleCount;
+    const calls = { static: [], session: [], dynamic: [] };
+    return {
+      calls,
+      api: {
+        getEnabledRulesets: async () => [...enabled],
+        updateEnabledRulesets: async (opts) => {
+          calls.static.push(opts);
+          if (initial.staticError) throw initial.staticError;
+          const next = new Set(enabled);
+          for (const id of opts.disableRulesetIds || []) next.delete(id);
+          for (const id of opts.enableRulesetIds || []) next.add(id);
+          enabled = [...next];
+        },
+        getAvailableStaticRuleCount: availableStatic === undefined
+          ? undefined
+          : async () => availableStatic,
+        getSessionRules: async () => sessionRules.map((r) => ({ ...r })),
+        updateSessionRules: async (opts) => {
+          calls.session.push(opts);
+          const remaining = sessionRules.filter((r) => !(opts.removeRuleIds || []).includes(r.id));
+          sessionRules = [...remaining, ...(opts.addRules || [])];
+        },
+        getDynamicRules: async () => dynamicRules.map((r) => ({ ...r })),
+        updateDynamicRules: async (opts) => {
+          calls.dynamic.push(opts);
+          const remaining = dynamicRules.filter((r) => !(opts.removeRuleIds || []).includes(r.id));
+          dynamicRules = [...remaining, ...(opts.addRules || [])];
+        },
+      },
+      session: () => sessionRules,
+      dynamic: () => dynamicRules,
+      enabled: () => enabled,
+    };
+  }
+
+  it('keeps rule ID namespaces strictly disjoint and enforces priority ordering', () => {
+    const fs = require('fs');
+    const path = require('path');
+    let maxStatic = 0;
+    for (const file of ['ads.json', 'trackers.json']) {
+      const rules = JSON.parse(fs.readFileSync(
+        path.join(__dirname, '..', 'browser-extension', 'dist', 'chromium', 'rules', file), 'utf8'));
+      for (const rule of rules) maxStatic = Math.max(maxStatic, rule.priority);
+    }
+
+    assert.equal(SITE_EXCEPTION_ID_BASE + MAX_SITE_EXCEPTIONS * 2, TEMP_PAUSE_ID_BASE);
+    assert.ok(TEMP_PAUSE_ID_BASE + MAX_TEMP_PAUSES * 2 < CUSTOM_BLOCK_ID_BASE);
+    assert.equal(CUSTOM_BLOCK_ID_BASE + MAX_CUSTOM_BLOCKED_DOMAINS, HTTPS_ONLY_RULE_ID);
+    assert.equal(HTTPS_ONLY_EXCLUSION_ID_BASE, HTTPS_ONLY_RULE_ID + 1);
+    assert.ok(HTTPS_ONLY_EXCLUSION_ID_BASE + HTTPS_ONLY_LOCAL_IP_PREFIXES.length <= 201032);
+    assert.ok(MAX_CUSTOM_BLOCKED_DOMAINS + 1 + HTTPS_ONLY_LOCAL_IP_PREFIXES.length < 5000);
+
+    assert.ok(SITE_EXCEPTION_PRIORITY > CUSTOM_BLOCK_PRIORITY);
+    assert.ok(CUSTOM_BLOCK_PRIORITY > maxStatic);
+    assert.ok(HTTPS_ONLY_EXCLUSION_PRIORITY > HTTPS_ONLY_PRIORITY);
+  });
+
+  it('prunes expired/malformed timed pauses, preserves session pauses, and respects cap', () => {
+    const now = 2_000_000_000_000;
+    const raw = {
+      'Expired.Example': { expiresAt: now - 1000, createdAt: '2026-01-01T00:00:00.000Z' },
+      'active.example': { expiresAt: now + 60_000, createdAt: '2026-01-01T00:00:01.000Z' },
+      'session.example': { expiresAt: null, createdAt: '2026-01-01T00:00:02.000Z' },
+      'not a host!!': { expiresAt: null, createdAt: '2026-01-01T00:00:03.000Z' },
+    };
+    const pruned = pruneTempPauses(raw, now);
+    assert.equal(pruned.changed, true);
+    assert.deepEqual(Object.keys(pruned.entries), ['active.example', 'session.example']);
+    assert.equal(pruned.entries['session.example'].expiresAt, null);
+
+    const overflow = {};
+    for (let i = 0; i < MAX_TEMP_PAUSES + 10; i += 1) {
+      overflow[`h${i}.example`] = { expiresAt: null, createdAt: new Date(now + i * 1000).toISOString() };
+    }
+    const capped = pruneTempPauses(overflow, now);
+    assert.equal(capped.changed, true);
+    assert.equal(Object.keys(capped.entries).length, MAX_TEMP_PAUSES);
+    assert.equal('h0.example' in capped.entries, false);
+    assert.equal(`h${MAX_TEMP_PAUSES + 9}.example` in capped.entries, true);
+
+    const rules = desiredTempPauseRules(pruned.entries, now);
+    assert.deepEqual(rules.map((r) => r.id), [
+      TEMP_PAUSE_ID_BASE, TEMP_PAUSE_ID_BASE + 1,
+      TEMP_PAUSE_ID_BASE + 2, TEMP_PAUSE_ID_BASE + 3,
+    ]);
+    assert.ok(rules.every((r) => r.priority === SITE_EXCEPTION_PRIORITY && r.action.type === 'allowAllRequests'));
+  });
+
+  it('syncs exceptions and timed pauses when only HTTPS-Only or custom blocklist is active', async () => {
+    const now = 2_000_000_000_000;
+    const settings = {
+      adTrackerProtection: {
+        enabled: false,
+        blockAds: true,
+        blockTrackers: true,
+        disabledSites: { 'exc.example': { createdAt: '2026-01-01T00:00:00.000Z' } },
+      },
+      filteringControls: { httpsOnly: true, blockedDomains: {} },
+    };
+    const pauses = { 'pause.example': { expiresAt: now + 60_000, createdAt: '2026-01-01T00:00:00.000Z' } };
+    const foreign = { id: 42, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'keep' } };
+    const mock = fullMock({ sessionRules: [foreign] });
+
+    const report = await reconcileAdblock(settings, mock.api, pauses, now);
+    assert.equal(report.ok, true);
+    assert.deepEqual(report.exceptionHosts, ['exc.example']);
+    assert.deepEqual(report.timedPauseHosts, ['pause.example']);
+    assert.equal(report.httpsOnlyActive, true);
+    assert.ok(mock.session().some((r) => r.id === 42));
+    assert.ok(mock.session().some((r) => r.id === SITE_EXCEPTION_ID_BASE));
+    assert.ok(mock.session().some((r) => r.id === TEMP_PAUSE_ID_BASE));
+    assert.ok(mock.dynamic().some((r) => r.id === HTTPS_ONLY_RULE_ID));
+  });
+
+  it('builds zero-regex HTTPS-Only upgrade and local/private exclusion rules', async () => {
+    assert.deepEqual(desiredHttpsOnlyRules(false), []);
+    const rules = desiredHttpsOnlyRules(true);
+    assert.equal(rules[0].id, HTTPS_ONLY_RULE_ID);
+    assert.equal(rules[0].priority, HTTPS_ONLY_PRIORITY);
+    assert.deepEqual(rules[0].action, { type: 'upgradeScheme' });
+    assert.equal(rules[0].condition.urlFilter, '|http://*');
+    assert.deepEqual(rules[0].condition.resourceTypes, ['main_frame']);
+    assert.deepEqual(rules[0].condition.excludedRequestDomains, [...HTTPS_ONLY_EXCLUDED_DOMAINS]);
+    assert.ok(rules.every((r) => !('regexFilter' in r.condition)));
+
+    const exclusions = rules.slice(1);
+    assert.equal(exclusions.length, HTTPS_ONLY_LOCAL_IP_PREFIXES.length);
+    for (const expected of ['|http://127.', '|http://10.', '|http://192.168.', '|http://169.254.', '|http://172.16.', '|http://172.31.', '|http://[::1]', '|http://[fc', '|http://[fd', '|http://[fe80:']) {
+      assert.ok(exclusions.some((r) => r.condition.urlFilter === expected && r.priority === HTTPS_ONLY_EXCLUSION_PRIORITY && r.action.type === 'allow'), expected);
+    }
+
+    const foreign = { id: 77, priority: 1, action: { type: 'block' }, condition: { urlFilter: 'foreign' } };
+    const customRule = desiredCustomBlockRules({ 'bad.example': { createdAt: 'x' } })[0];
+    const mock = fullMock({ dynamicRules: [foreign, customRule] });
+    await syncHttpsOnlyUpgrade({ filteringControls: { httpsOnly: true, blockedDomains: {} } }, mock.api);
+    assert.equal(mock.dynamic().length, 2 + rules.length);
+    await syncHttpsOnlyUpgrade({ filteringControls: { httpsOnly: false, blockedDomains: {} } }, mock.api);
+    assert.deepEqual(mock.dynamic().map((r) => r.id).sort((a, b) => a - b), [77, CUSTOM_BLOCK_ID_BASE]);
+  });
+
+  it('validates custom blocklist inputs, blocks loopback self-lockout, deduplicates, and isolates namespaces', async () => {
+    assert.equal(normalizeBlockedDomainInput('ADS.Example.COM.'), 'ads.example.com');
+    assert.equal(normalizeBlockedDomainInput('https://sub.ads.example:8443/path?x=1'), 'sub.ads.example');
+    assert.equal(normalizeBlockedDomainInput('http://tracker.example/pixel.gif'), 'tracker.example');
+    assert.equal(normalizeBlockedDomainInput('chrome://settings/'), null);
+    assert.equal(normalizeBlockedDomainInput('ftp://example.com/'), null);
+    assert.equal(normalizeBlockedDomainInput('not a host!!'), null);
+
+    for (const loop of ['localhost', 'dev.localhost', '127.0.0.1', 'http://[::1]:3000/', '::1']) {
+      const blocked = setCustomBlockedDomain({ filteringControls: { httpsOnly: false, blockedDomains: {} } }, loop, true);
+      assert.ok('error' in blocked, `must reject loopback ${loop}`);
+    }
+    assert.equal(isLoopbackHost('example.com'), false);
+
+    const first = setCustomBlockedDomain(DEFAULT_SETTINGS, 'https://Ads.Example/banner', true, '2026-09-01T00:00:00.000Z');
+    assert.ok(!('error' in first));
+    assert.equal(first.hostname, 'ads.example');
+    const dup = setCustomBlockedDomain(first.settings, 'ads.example.', true, '2026-09-02T00:00:00.000Z');
+    assert.ok(!('error' in dup));
+    assert.equal(dup.settings.filteringControls.blockedDomains['ads.example'].createdAt, '2026-09-01T00:00:00.000Z');
+    assert.deepEqual(first.settings.adTrackerProtection, DEFAULT_SETTINGS.adTrackerProtection);
+
+    // Patch rejects blockedDomains and wrong types.
+    assert.deepEqual(
+      applyFilteringControlsPatch(
+        { httpsOnly: false, blockedDomains: { 'a.example': { createdAt: 'x' } } },
+        { httpsOnly: 'yes', blockedDomains: {} }
+      ),
+      { httpsOnly: false, blockedDomains: { 'a.example': { createdAt: 'x' } } }
+    );
+    assert.deepEqual(
+      normalizeFilteringControls({ httpsOnly: true, blockedDomains: { 'B.example.': { createdAt: 'y' } } }),
+      { httpsOnly: true, blockedDomains: { 'b.example': { createdAt: 'y' } } }
+    );
+
+    const mock = fullMock({ dynamicRules: desiredHttpsOnlyRules(true) });
+    const res = await syncCustomBlocklist(first.settings, mock.api);
+    assert.equal(res.ok, true);
+    assert.deepEqual(res.activeHosts, ['ads.example']);
+    assert.ok(mock.dynamic().some((r) => r.id === CUSTOM_BLOCK_ID_BASE && r.priority === CUSTOM_BLOCK_PRIORITY));
+    assert.ok(mock.dynamic().some((r) => r.id === HTTPS_ONLY_RULE_ID));
+
+    // Removing custom block leaves HTTPS-Only untouched.
+    const cleared = setCustomBlockedDomain(first.settings, 'ads.example', false);
+    assert.ok(!('error' in cleared));
+    await syncCustomBlocklist(cleared.settings, mock.api);
+    assert.ok(!mock.dynamic().some((r) => r.id === CUSTOM_BLOCK_ID_BASE));
+    assert.ok(mock.dynamic().some((r) => r.id === HTTPS_ONLY_RULE_ID));
+
+    // Cap enforcement.
+    const full = { filteringControls: { httpsOnly: false, blockedDomains: {} } };
+    for (let i = 0; i < MAX_CUSTOM_BLOCKED_DOMAINS; i += 1) {
+      full.filteringControls.blockedDomains[`d${i}.example`] = { createdAt: 'x' };
+    }
+    assert.ok('error' in setCustomBlockedDomain(full, 'one-more.example', true));
+  });
+
+  it('reports static ruleset headroom and quota errors accurately', async () => {
+    assert.deepEqual(await getStaticRuleHeadroom(null), { availableStaticRuleCount: null, lowHeadroom: false });
+    const healthy = fullMock({ availableStaticRuleCount: 5000 });
+    assert.deepEqual(await getStaticRuleHeadroom(healthy.api), { availableStaticRuleCount: 5000, lowHeadroom: false });
+    const low = fullMock({ availableStaticRuleCount: LOW_STATIC_RULE_HEADROOM - 1 });
+    assert.deepEqual(await getStaticRuleHeadroom(low.api), { availableStaticRuleCount: LOW_STATIC_RULE_HEADROOM - 1, lowHeadroom: true });
+
+    const quota = fullMock({
+      availableStaticRuleCount: 0,
+      staticError: new Error('Rule quota exceeded for static rulesets'),
+    });
+    const state = await getAdblockState(ON_BOTH, quota.api);
+    assert.equal(state.lowHeadroom, true);
+    assert.equal(state.availableStaticRuleCount, 0);
+    const syncRes = await syncAdblockRulesets(ON_BOTH, quota.api);
+    assert.equal(syncRes.ok, false);
+    assert.equal(syncRes.quotaError, true);
+  });
+
+  it('reports timedPause, customBlocked, exception override, and independent eligibility in getAdblockSiteState', async () => {
+    const now = 2_000_000_000_000;
+    const pauses = { 'example.com': { expiresAt: now + 15 * 60 * 1000, createdAt: '2026-01-01T00:00:00.000Z' } };
+    const settings = {
+      adTrackerProtection: {
+        enabled: false,
+        blockAds: true,
+        blockTrackers: true,
+        disabledSites: { 'example.com': { createdAt: '2026-01-01T00:00:00.000Z' } },
+      },
+      filteringControls: {
+        httpsOnly: false,
+        blockedDomains: { 'example.com': { createdAt: '2026-01-01T00:00:00.000Z' } },
+      },
+    };
+    const mock = fullMock({
+      sessionRules: [
+        ...desiredSiteExceptionRules(settings.adTrackerProtection.disabledSites),
+        ...desiredTempPauseRules(pauses, now),
+      ],
+    });
+    const state = await getAdblockSiteState('https://example.com/', settings, false, mock.api, pauses, now);
+    assert.equal(state.eligible, true);
+    assert.equal(state.customBlocked, true);
+    assert.equal(state.customBlockedOverriddenByException, true);
+    assert.equal(state.canQuickBlock, true);
+    assert.deepEqual(state.timedPause, { expiresAt: now + 15 * 60 * 1000 });
+    assert.equal(state.applyWarning, false);
+
+    // Loopback hosts cannot be quick-blocked.
+    const localState = await getAdblockSiteState('http://127.0.0.1:8080/', settings, false, mock.api, {}, now);
+    assert.equal(localState.canQuickBlock, false);
+  });
+
+  it('keeps dynamic/headroom DNR APIs out of popup.ts and options.ts', () => {
+    const fs = require('fs');
+    const path = require('path');
+    for (const file of ['popup.ts', 'options.ts']) {
+      const source = fs.readFileSync(
+        path.join(__dirname, '..', 'browser-extension', 'src', file), 'utf8');
+      assert.ok(!source.includes('updateDynamicRules') && !source.includes('getAvailableStaticRuleCount'),
+        `${file} must not call dynamic/headroom DNR APIs directly`);
+    }
+  });
+});
+
 describe('adblock renderer wiring', () => {
   it('keeps DNR access inside background/adblock modules only', () => {
     const fs = require('fs');

@@ -1,4 +1,4 @@
-import { AdTrackerProtection } from './contracts';
+import { AdTrackerProtection, FilteringControls } from './contracts';
 
 // Static ruleset IDs registered in the generated manifest. These strings are
 // part of the packaged contract: build-extension.mjs, this controller, and
@@ -14,6 +14,47 @@ export const SITE_EXCEPTION_RULES_PER_HOST = 2;
 export const MAX_SITE_EXCEPTIONS = 500;
 const SITE_EXCEPTION_ID_END = SITE_EXCEPTION_ID_BASE + MAX_SITE_EXCEPTIONS * SITE_EXCEPTION_RULES_PER_HOST;
 
+// Session-rule ID namespace reserved for temporary per-host site pauses.
+// Distinct from permanent disabledSites (100000-100999); auto-cleared on
+// alarm expiry or browser restart.
+export const TEMP_PAUSE_ID_BASE = 101000;
+export const TEMP_PAUSE_RULES_PER_HOST = 2;
+export const MAX_TEMP_PAUSES = 500;
+const TEMP_PAUSE_ID_END = TEMP_PAUSE_ID_BASE + MAX_TEMP_PAUSES * TEMP_PAUSE_RULES_PER_HOST;
+export const TEMP_PAUSE_DURATIONS_MS = {
+  '15m': 15 * 60 * 1000,
+  '1h': 60 * 60 * 1000,
+} as const;
+
+// Dynamic-rule ID namespace reserved for the personal domain blocklist.
+export const CUSTOM_BLOCK_ID_BASE = 200000;
+export const MAX_CUSTOM_BLOCKED_DOMAINS = 1000;
+const CUSTOM_BLOCK_ID_END = CUSTOM_BLOCK_ID_BASE + MAX_CUSTOM_BLOCKED_DOMAINS;
+export const CUSTOM_BLOCK_PRIORITY = 2000;
+
+// Dynamic-rule ID namespace reserved for opt-in HTTPS-Only upgrade and its
+// pure urlFilter local/private IP exclusions (zero regex).
+export const HTTPS_ONLY_RULE_ID = 201000;
+export const HTTPS_ONLY_EXCLUSION_ID_BASE = 201001;
+const HTTPS_ONLY_ID_END = 201100;
+export const HTTPS_ONLY_PRIORITY = 500;
+export const HTTPS_ONLY_EXCLUSION_PRIORITY = 600;
+const HTTP_FILTER_BASE = `|${['http:', '', ''].join('/')}`;
+export const HTTPS_ONLY_EXCLUDED_DOMAINS = ['localhost', 'local', 'lan', 'home.arpa', 'internal'] as const;
+export const HTTPS_ONLY_LOCAL_IP_PREFIXES: readonly string[] = [
+  '127.',
+  '10.',
+  '192.168.',
+  '169.254.',
+  ...Array.from({ length: 16 }, (_, i) => `172.${16 + i}.`),
+  '[::1]',
+  '[fc',
+  '[fd',
+  '[fe80:',
+].map((prefix) => `${HTTP_FILTER_BASE}${prefix}`);
+
+export const LOW_STATIC_RULE_HEADROOM = 1000;
+
 // The exception must outrank every Soterios static rule it can override.
 // Static priorities observed in the generated rulesets top out at
 // allow+important; a dedicated test asserts this constant stays above the
@@ -21,6 +62,15 @@ const SITE_EXCEPTION_ID_END = SITE_EXCEPTION_ID_BASE + MAX_SITE_EXCEPTIONS * SIT
 export const SITE_EXCEPTION_PRIORITY = 10000;
 
 const HOSTNAME_PATTERN = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)*[a-z0-9]([a-z0-9-]*[a-z0-9])?$/;
+
+export type TempPauseDuration = '15m' | '1h' | 'session' | 'resume';
+
+export interface TempPauseEntry {
+  expiresAt: number | null;
+  createdAt: string;
+}
+
+export type TempPauseMap = Record<string, TempPauseEntry>;
 
 export interface AdblockState {
   available: boolean;
@@ -30,20 +80,36 @@ export interface AdblockState {
   adsActive: boolean;
   trackersActive: boolean;
   enabledRulesets: string[];
+  httpsOnly: boolean;
+  customBlockedCount: number;
+  availableStaticRuleCount: number | null;
+  lowHeadroom: boolean;
+  quotaError?: boolean;
+  timedPauses?: Array<{ hostname: string; expiresAt: number | null; createdAt: string }>;
 }
 
 export interface AdblockSyncResult {
   ok: boolean;
   enabledRulesets: string[];
+  quotaError?: boolean;
   error?: string;
 }
 
-type DeclarativeNetRequestApi = Pick<typeof chrome.declarativeNetRequest, 'getEnabledRulesets' | 'updateEnabledRulesets'>;
+type DeclarativeNetRequestApi = Pick<typeof chrome.declarativeNetRequest, 'getEnabledRulesets' | 'updateEnabledRulesets'> & {
+  getAvailableStaticRuleCount?: () => Promise<number>;
+};
 
 type SessionRulesApi = {
   getSessionRules: () => Promise<Array<{ id?: unknown; condition?: { urlFilter?: unknown } | null }>>;
   updateSessionRules: (options: { removeRuleIds?: number[]; addRules?: unknown[] }) => Promise<void>;
 };
+
+type DynamicRulesApi = {
+  getDynamicRules: () => Promise<Array<{ id?: unknown; priority?: unknown; action?: { type?: unknown } | null; condition?: { urlFilter?: unknown; requestDomains?: unknown; excludedRequestDomains?: unknown } | null }>>;
+  updateDynamicRules: (options: { removeRuleIds?: number[]; addRules?: unknown[] }) => Promise<void>;
+};
+
+export type AdblockApiOverride = Partial<DeclarativeNetRequestApi & SessionRulesApi & DynamicRulesApi> | null;
 
 // ---------------------------------------------------------------------------
 // Exact-host normalization. Exceptions key on the exact normalized hostname:
@@ -138,6 +204,186 @@ function isSiteExceptionId(id: unknown): id is number {
     && id >= SITE_EXCEPTION_ID_BASE && id < SITE_EXCEPTION_ID_END;
 }
 
+function isTempPauseId(id: unknown): id is number {
+  return typeof id === 'number' && Number.isInteger(id)
+    && id >= TEMP_PAUSE_ID_BASE && id < TEMP_PAUSE_ID_END;
+}
+
+function isCustomBlockId(id: unknown): id is number {
+  return typeof id === 'number' && Number.isInteger(id)
+    && id >= CUSTOM_BLOCK_ID_BASE && id < CUSTOM_BLOCK_ID_END;
+}
+
+function isHttpsOnlyId(id: unknown): id is number {
+  return typeof id === 'number' && Number.isInteger(id)
+    && id >= HTTPS_ONLY_RULE_ID && id < HTTPS_ONLY_ID_END;
+}
+
+export function isLoopbackHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase();
+  return host === 'localhost'
+    || host.endsWith('.localhost')
+    || host === '127.0.0.1'
+    || host === '[::1]'
+    || host === '::1';
+}
+
+// Accepts either a bare hostname or a pasted http(s):// URL and returns a
+// validated normalized hostname, rejecting non-web schemes and malformed input.
+export function normalizeBlockedDomainInput(input: unknown): string | null {
+  if (typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  if (/^https?:\/\//i.test(trimmed)) return exceptionHostnameFromUrl(trimmed);
+  return normalizeExceptionHostname(trimmed);
+}
+
+export function isQuotaError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error || '');
+  return /quota|rule limit|maximum|available.*rule|exceeded/i.test(message);
+}
+
+export function pruneTempPauses(raw: unknown, now = Date.now()): { entries: TempPauseMap; changed: boolean } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { entries: {}, changed: Boolean(raw !== undefined && raw !== null) };
+  }
+  const source = raw as Record<string, unknown>;
+  const normalized: Array<[string, TempPauseEntry]> = [];
+  let changed = false;
+  for (const rawKey of Object.keys(source)) {
+    const hostname = normalizeExceptionHostname(rawKey);
+    const entry = source[rawKey];
+    if (!hostname || !entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      changed = true;
+      continue;
+    }
+    if (hostname !== rawKey) changed = true;
+    const candidate = entry as Record<string, unknown>;
+    const expiresAt = candidate.expiresAt;
+    if (expiresAt !== null && (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt <= now)) {
+      changed = true;
+      continue;
+    }
+    const createdAt = typeof candidate.createdAt === 'string' && candidate.createdAt
+      ? candidate.createdAt
+      : new Date(now).toISOString();
+    normalized.push([hostname, { expiresAt, createdAt }]);
+  }
+  // Keep newest entries when enforcing MAX_TEMP_PAUSES, then canonicalize order.
+  normalized.sort((a, b) => Date.parse(b[1].createdAt) - Date.parse(a[1].createdAt));
+  const deduped = new Map<string, TempPauseEntry>();
+  for (const [hostname, entry] of normalized) {
+    if (deduped.has(hostname)) { changed = true; continue; }
+    deduped.set(hostname, entry);
+  }
+  if (deduped.size > MAX_TEMP_PAUSES) {
+    changed = true;
+    const kept = [...deduped.entries()].slice(0, MAX_TEMP_PAUSES);
+    deduped.clear();
+    for (const [k, v] of kept) deduped.set(k, v);
+  }
+  const entries: TempPauseMap = {};
+  for (const hostname of [...deduped.keys()].sort()) entries[hostname] = deduped.get(hostname)!;
+  return { entries, changed };
+}
+
+export function tempPauseRulesFor(hostname: string, index: number): SiteExceptionRule[] {
+  const [httpFilter, httpsFilter] = siteExceptionRuleFilters(hostname);
+  return [
+    {
+      id: TEMP_PAUSE_ID_BASE + index * TEMP_PAUSE_RULES_PER_HOST,
+      priority: SITE_EXCEPTION_PRIORITY,
+      action: { type: 'allowAllRequests' },
+      condition: { urlFilter: httpFilter, resourceTypes: ['main_frame'] },
+    },
+    {
+      id: TEMP_PAUSE_ID_BASE + index * TEMP_PAUSE_RULES_PER_HOST + 1,
+      priority: SITE_EXCEPTION_PRIORITY,
+      action: { type: 'allowAllRequests' },
+      condition: { urlFilter: httpsFilter, resourceTypes: ['main_frame'] },
+    },
+  ];
+}
+
+export function desiredTempPauseRules(tempPauses: TempPauseMap | null | undefined, now = Date.now()): SiteExceptionRule[] {
+  const { entries } = pruneTempPauses(tempPauses, now);
+  const hosts = Object.keys(entries).sort();
+  if (hosts.length > MAX_TEMP_PAUSES) {
+    throw new Error(`Too many timed pauses (maximum ${MAX_TEMP_PAUSES}).`);
+  }
+  const rules: SiteExceptionRule[] = [];
+  hosts.forEach((hostname, index) => {
+    rules.push(...tempPauseRulesFor(hostname, index));
+  });
+  return rules;
+}
+
+export interface CustomBlockRule {
+  id: number;
+  priority: number;
+  action: { type: 'block' };
+  condition: { requestDomains: [string] };
+}
+
+export function desiredCustomBlockRules(
+  blockedDomains: Record<string, { createdAt: string }> | null | undefined
+): CustomBlockRule[] {
+  const hosts = Object.keys(blockedDomains || {}).sort();
+  if (hosts.length > MAX_CUSTOM_BLOCKED_DOMAINS) {
+    throw new Error(`Too many blocked domains (maximum ${MAX_CUSTOM_BLOCKED_DOMAINS}).`);
+  }
+  const rules: CustomBlockRule[] = [];
+  hosts.forEach((hostname, index) => {
+    if (normalizeExceptionHostname(hostname) !== hostname) {
+      throw new Error(`Stored blocked domain is not a normalized hostname: ${hostname}.`);
+    }
+    rules.push({
+      id: CUSTOM_BLOCK_ID_BASE + index,
+      priority: CUSTOM_BLOCK_PRIORITY,
+      action: { type: 'block' },
+      condition: { requestDomains: [hostname] },
+    });
+  });
+  return rules;
+}
+
+export type HttpsOnlyRule =
+  | {
+    id: number;
+    priority: number;
+    action: { type: 'upgradeScheme' };
+    condition: { urlFilter: string; resourceTypes: ['main_frame']; excludedRequestDomains: string[] };
+  }
+  | {
+    id: number;
+    priority: number;
+    action: { type: 'allow' };
+    condition: { urlFilter: string; resourceTypes: ['main_frame'] };
+  };
+
+export function desiredHttpsOnlyRules(enabled: boolean): HttpsOnlyRule[] {
+  if (!enabled) return [];
+  const rules: HttpsOnlyRule[] = [{
+    id: HTTPS_ONLY_RULE_ID,
+    priority: HTTPS_ONLY_PRIORITY,
+    action: { type: 'upgradeScheme' },
+    condition: {
+      urlFilter: `${HTTP_FILTER_BASE}*`,
+      resourceTypes: ['main_frame'],
+      excludedRequestDomains: [...HTTPS_ONLY_EXCLUDED_DOMAINS],
+    },
+  }];
+  HTTPS_ONLY_LOCAL_IP_PREFIXES.forEach((prefix, index) => {
+    rules.push({
+      id: HTTPS_ONLY_EXCLUSION_ID_BASE + index,
+      priority: HTTPS_ONLY_EXCLUSION_PRIORITY,
+      action: { type: 'allow' },
+      condition: { urlFilter: prefix, resourceTypes: ['main_frame'] },
+    });
+  });
+  return rules;
+}
+
 // Deterministic rules for every persisted exception: hostnames sorted so
 // settings ordering never changes output. Throws past the cap instead of
 // silently discarding entries (the SET path validates first, so this is a
@@ -197,6 +443,40 @@ export function setSiteException(
   };
 }
 
+export function setCustomBlockedDomain(
+  settings: AdblockSettingsView | null | undefined,
+  rawInput: unknown,
+  blocked: boolean,
+  createdAt: string = new Date().toISOString()
+): { settings: AdblockSettingsView; hostname: string } | { error: string } {
+  const hostname = normalizeBlockedDomainInput(rawInput);
+  if (!hostname) return { error: 'Enter a valid domain name or HTTP/HTTPS URL.' };
+  if (blocked && isLoopbackHost(hostname)) {
+    return { error: 'Loopback hosts (localhost, 127.0.0.1, ::1) cannot be blocked.' };
+  }
+  const current = settings?.filteringControls?.blockedDomains;
+  const domains: Record<string, { createdAt: string }> =
+    current && typeof current === 'object' && !Array.isArray(current) ? { ...current } : {};
+  if (blocked) {
+    if (!domains[hostname] && Object.keys(domains).length >= MAX_CUSTOM_BLOCKED_DOMAINS) {
+      return { error: `Personal blocklist limit reached (maximum ${MAX_CUSTOM_BLOCKED_DOMAINS}).` };
+    }
+    if (!domains[hostname]) domains[hostname] = { createdAt };
+  } else if (domains[hostname]) {
+    delete domains[hostname];
+  }
+  return {
+    hostname,
+    settings: {
+      ...settings,
+      filteringControls: {
+        httpsOnly: settings?.filteringControls?.httpsOnly === true,
+        blockedDomains: domains,
+      },
+    },
+  };
+}
+
 // Structural view of the settings every helper in this module accepts. Both
 // the full SettingsV2 and partial shapes satisfy it (no index signature, so
 // interfaces remain assignable).
@@ -207,6 +487,10 @@ export interface AdblockSettingsView {
     blockTrackers?: boolean;
     disabledSites?: Record<string, { createdAt: string }> | null;
   } | null;
+  filteringControls?: {
+    httpsOnly?: boolean;
+    blockedDomains?: Record<string, { createdAt: string }> | null;
+  } | null;
 }
 
 function readFlags(settings: AdblockSettingsView | null | undefined): { enabled: boolean; blockAds: boolean; blockTrackers: boolean } {
@@ -216,6 +500,24 @@ function readFlags(settings: AdblockSettingsView | null | undefined): { enabled:
     blockAds: value.blockAds !== false,
     blockTrackers: value.blockTrackers !== false,
   };
+}
+
+function readFilteringControls(settings: AdblockSettingsView | null | undefined): { httpsOnly: boolean; blockedDomains: Record<string, { createdAt: string }> } {
+  const value = settings?.filteringControls || {};
+  const rawDomains = value.blockedDomains;
+  const blockedDomains = rawDomains && typeof rawDomains === 'object' && !Array.isArray(rawDomains)
+    ? rawDomains
+    : {};
+  return {
+    httpsOnly: value.httpsOnly === true,
+    blockedDomains,
+  };
+}
+
+export function hasAnyFilteringLayer(settings: AdblockSettingsView | null | undefined): boolean {
+  const flags = readFlags(settings);
+  const filtering = readFilteringControls(settings);
+  return flags.enabled || filtering.httpsOnly || Object.keys(filtering.blockedDomains).length > 0;
 }
 
 // Pure mapping from settings to the exact static rulesets that must be on.
@@ -235,16 +537,16 @@ export interface SiteExceptionSyncResult {
   error?: string;
 }
 
-// Reconcile exact-host exception session rules with persisted intent. Only
-// rules inside the reserved Soterios ID range are ever removed or replaced;
-// unrelated session rules are left untouched. Never throws.
+// Reconcile exact-host exception session rules with persisted intent whenever
+// any filtering layer is active. Only rules inside the reserved Soterios ID
+// range are ever removed or replaced; unrelated session rules stay untouched.
 export async function syncSiteExceptions(
   settings: AdblockSettingsView | null | undefined,
-  apiOverride?: SessionRulesApi | null
+  apiOverride?: Partial<SessionRulesApi> | null
 ): Promise<SiteExceptionSyncResult> {
-  const api = resolveSessionApi(apiOverride === undefined ? null : apiOverride);
+  const api = resolveSessionApi(apiOverride);
   if (!api) return { ok: false, activeHosts: [], error: 'Declarative Net Request is unavailable.' };
-  const flags = readFlags(settings);
+  const anyLayer = hasAnyFilteringLayer(settings);
   try {
     const live = await api.getSessionRules();
     const owned = (Array.isArray(live) ? live : []).filter((rule) => isSiteExceptionId(rule?.id));
@@ -254,7 +556,7 @@ export async function syncSiteExceptions(
       if (filter) ownedFilters.set(rule.id as number, filter);
     }
     let desired: SiteExceptionRule[] = [];
-    if (flags.enabled) {
+    if (anyLayer) {
       desired = desiredSiteExceptionRules(settings?.adTrackerProtection?.disabledSites);
     }
     const desiredById = new Map(desired.map((rule) => [rule.id, rule.condition.urlFilter]));
@@ -266,15 +568,134 @@ export async function syncSiteExceptions(
     if (removeRuleIds.length || addRules.length) {
       await api.updateSessionRules({ removeRuleIds, addRules });
     }
-    const hosts = flags.enabled ? Object.keys(settings?.adTrackerProtection?.disabledSites || {}).sort() : [];
+    const hosts = anyLayer ? Object.keys(settings?.adTrackerProtection?.disabledSites || {}).sort() : [];
     return { ok: true, activeHosts: hosts };
   } catch (error) {
     return { ok: false, activeHosts: [], error: error instanceof Error ? error.message : String(error) };
   }
 }
 
-function resolveSessionApi(override: SessionRulesApi | null): SessionRulesApi | null {
-  if (override) return override;
+export async function syncTempPauses(
+  settings: AdblockSettingsView | null | undefined,
+  tempPauses: TempPauseMap | null | undefined,
+  apiOverride?: Partial<SessionRulesApi> | null,
+  now = Date.now()
+): Promise<SiteExceptionSyncResult> {
+  const api = resolveSessionApi(apiOverride);
+  if (!api) return { ok: false, activeHosts: [], error: 'Declarative Net Request is unavailable.' };
+  const anyLayer = hasAnyFilteringLayer(settings);
+  try {
+    const live = await api.getSessionRules();
+    const owned = (Array.isArray(live) ? live : []).filter((rule) => isTempPauseId(rule?.id));
+    const ownedFilters = new Map<number, string>();
+    for (const rule of owned) {
+      const filter = (rule.condition && typeof rule.condition.urlFilter === 'string') ? rule.condition.urlFilter : null;
+      if (filter) ownedFilters.set(rule.id as number, filter);
+    }
+    const { entries } = pruneTempPauses(tempPauses, now);
+    const desired = anyLayer ? desiredTempPauseRules(entries, now) : [];
+    const desiredById = new Map(desired.map((rule) => [rule.id, rule.condition.urlFilter]));
+    const removeRuleIds = [...ownedFilters.keys()].filter(
+      (id) => desiredById.get(id) !== ownedFilters.get(id)
+    );
+    const liveIds = new Set(ownedFilters.keys());
+    const addRules = desired.filter((rule) => !liveIds.has(rule.id) || removeRuleIds.includes(rule.id));
+    if (removeRuleIds.length || addRules.length) {
+      await api.updateSessionRules({ removeRuleIds, addRules });
+    }
+    return { ok: true, activeHosts: anyLayer ? Object.keys(entries).sort() : [] };
+  } catch (error) {
+    return { ok: false, activeHosts: [], error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function stableRuleKey(rule: unknown): string {
+  return JSON.stringify(rule);
+}
+
+export async function syncCustomBlocklist(
+  settings: AdblockSettingsView | null | undefined,
+  apiOverride?: Partial<DynamicRulesApi> | null
+): Promise<{ ok: boolean; activeHosts: string[]; error?: string }> {
+  const filtering = readFilteringControls(settings);
+  const api = resolveDynamicApi(apiOverride);
+  if (!api) {
+    if (apiOverride !== undefined && Object.keys(filtering.blockedDomains).length === 0) {
+      return { ok: true, activeHosts: [] };
+    }
+    return { ok: false, activeHosts: [], error: 'Dynamic Declarative Net Request rules are unavailable.' };
+  }
+  try {
+    const live = await api.getDynamicRules();
+    const owned = (Array.isArray(live) ? live : []).filter((rule) => isCustomBlockId(rule?.id));
+    const ownedById = new Map<number, string>();
+    for (const rule of owned) {
+      ownedById.set(rule.id as number, stableRuleKey({
+        id: rule.id,
+        priority: rule.priority,
+        action: rule.action,
+        condition: rule.condition,
+      }));
+    }
+    const desired = desiredCustomBlockRules(filtering.blockedDomains);
+    const desiredById = new Map(desired.map((rule) => [rule.id, stableRuleKey(rule)]));
+    const removeRuleIds = [...ownedById.keys()].filter((id) => desiredById.get(id) !== ownedById.get(id));
+    const liveIds = new Set(ownedById.keys());
+    const addRules = desired.filter((rule) => !liveIds.has(rule.id) || removeRuleIds.includes(rule.id));
+    if (removeRuleIds.length || addRules.length) {
+      await api.updateDynamicRules({ removeRuleIds, addRules });
+    }
+    return { ok: true, activeHosts: Object.keys(filtering.blockedDomains).sort() };
+  } catch (error) {
+    return { ok: false, activeHosts: [], error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+export async function syncHttpsOnlyUpgrade(
+  settings: AdblockSettingsView | null | undefined,
+  apiOverride?: Partial<DynamicRulesApi> | null
+): Promise<{ ok: boolean; active: boolean; error?: string }> {
+  const filtering = readFilteringControls(settings);
+  const api = resolveDynamicApi(apiOverride);
+  if (!api) {
+    if (apiOverride !== undefined && !filtering.httpsOnly) {
+      return { ok: true, active: false };
+    }
+    return { ok: false, active: false, error: 'Dynamic Declarative Net Request rules are unavailable.' };
+  }
+  try {
+    const live = await api.getDynamicRules();
+    const owned = (Array.isArray(live) ? live : []).filter((rule) => isHttpsOnlyId(rule?.id));
+    const ownedById = new Map<number, string>();
+    for (const rule of owned) {
+      ownedById.set(rule.id as number, stableRuleKey({
+        id: rule.id,
+        priority: rule.priority,
+        action: rule.action,
+        condition: rule.condition,
+      }));
+    }
+    const desired = desiredHttpsOnlyRules(filtering.httpsOnly);
+    const desiredById = new Map(desired.map((rule) => [rule.id, stableRuleKey(rule)]));
+    const removeRuleIds = [...ownedById.keys()].filter((id) => desiredById.get(id) !== ownedById.get(id));
+    const liveIds = new Set(ownedById.keys());
+    const addRules = desired.filter((rule) => !liveIds.has(rule.id) || removeRuleIds.includes(rule.id));
+    if (removeRuleIds.length || addRules.length) {
+      await api.updateDynamicRules({ removeRuleIds, addRules });
+    }
+    return { ok: true, active: filtering.httpsOnly };
+  } catch (error) {
+    return { ok: false, active: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+function resolveSessionApi(override?: Partial<SessionRulesApi> | null): SessionRulesApi | null {
+  if (override !== undefined) {
+    if (override && typeof override.getSessionRules === 'function' && typeof override.updateSessionRules === 'function') {
+      return override as SessionRulesApi;
+    }
+    return null;
+  }
   try {
     const api = (globalThis as { chrome?: typeof chrome }).chrome?.declarativeNetRequest;
     if (api && typeof api.getSessionRules === 'function' && typeof api.updateSessionRules === 'function') {
@@ -286,42 +707,117 @@ function resolveSessionApi(override: SessionRulesApi | null): SessionRulesApi | 
   return null;
 }
 
+function resolveDynamicApi(override?: Partial<DynamicRulesApi> | null): DynamicRulesApi | null {
+  if (override !== undefined) {
+    if (override && typeof override.getDynamicRules === 'function' && typeof override.updateDynamicRules === 'function') {
+      return override as DynamicRulesApi;
+    }
+    return null;
+  }
+  try {
+    const api = (globalThis as { chrome?: typeof chrome }).chrome?.declarativeNetRequest;
+    if (api && typeof api.getDynamicRules === 'function' && typeof api.updateDynamicRules === 'function') {
+      return api as unknown as DynamicRulesApi;
+    }
+  } catch (_) {
+    // No dynamic DNR surface: caller reports unavailable.
+  }
+  return null;
+}
+
+export async function getStaticRuleHeadroom(
+  apiOverride?: Partial<DeclarativeNetRequestApi> | null
+): Promise<{ availableStaticRuleCount: number | null; lowHeadroom: boolean }> {
+  const api = resolveApi(apiOverride);
+  if (!api || typeof api.getAvailableStaticRuleCount !== 'function') {
+    return { availableStaticRuleCount: null, lowHeadroom: false };
+  }
+  try {
+    const count = await api.getAvailableStaticRuleCount();
+    if (typeof count !== 'number' || !Number.isFinite(count) || count < 0) {
+      return { availableStaticRuleCount: null, lowHeadroom: false };
+    }
+    return { availableStaticRuleCount: count, lowHeadroom: count < LOW_STATIC_RULE_HEADROOM };
+  } catch (_) {
+    return { availableStaticRuleCount: null, lowHeadroom: false };
+  }
+}
+
 export interface AdblockReconcileReport {
   ok: boolean;
   staticOk: boolean;
   exceptionsOk: boolean;
+  timedPausesOk: boolean;
+  customBlockOk: boolean;
+  httpsOnlyOk: boolean;
+  quotaError: boolean;
   enabledRulesets: string[];
   exceptionHosts: string[];
+  timedPauseHosts: string[];
+  blockedDomains: string[];
+  httpsOnlyActive: boolean;
   error?: string;
 }
 
-// Single background-owned reconciliation path: static rulesets, then exact-
-// host exception session rules, then authoritative state. Partial failures
-// are explicit: ok requires both halves to succeed. There is a single DNR
-// API object in production, so one override covers both halves in tests.
+// Single background-owned reconciliation path: static rulesets, session
+// exceptions & timed pauses, dynamic personal blocklist & HTTPS-Only upgrade.
+// Partial failures are explicit: ok requires every layer to succeed.
 export async function reconcileAdblock(
   settings: AdblockSettingsView | null | undefined,
-  apiOverride?: DeclarativeNetRequestApi & SessionRulesApi | null
+  apiOverride?: AdblockApiOverride,
+  tempPauses?: TempPauseMap | null,
+  now = Date.now()
 ): Promise<AdblockReconcileReport> {
   let staticResult: AdblockSyncResult;
   let exceptionResult: SiteExceptionSyncResult;
+  let tempPauseResult: SiteExceptionSyncResult;
+  let customBlockResult: { ok: boolean; activeHosts: string[]; error?: string };
+  let httpsOnlyResult: { ok: boolean; active: boolean; error?: string };
   try {
     staticResult = await syncAdblockRulesets(settings, apiOverride);
   } catch (error) {
-    staticResult = { ok: false, enabledRulesets: [], error: error instanceof Error ? error.message : String(error) };
+    staticResult = { ok: false, enabledRulesets: [], quotaError: isQuotaError(error), error: error instanceof Error ? error.message : String(error) };
   }
   try {
-    exceptionResult = await syncSiteExceptions(settings, apiOverride as SessionRulesApi | null | undefined);
+    exceptionResult = await syncSiteExceptions(settings, apiOverride);
   } catch (error) {
     exceptionResult = { ok: false, activeHosts: [], error: error instanceof Error ? error.message : String(error) };
   }
-  const errors = [staticResult.error, exceptionResult.error].filter(Boolean);
+  try {
+    tempPauseResult = await syncTempPauses(settings, tempPauses, apiOverride, now);
+  } catch (error) {
+    tempPauseResult = { ok: false, activeHosts: [], error: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    customBlockResult = await syncCustomBlocklist(settings, apiOverride);
+  } catch (error) {
+    customBlockResult = { ok: false, activeHosts: [], error: error instanceof Error ? error.message : String(error) };
+  }
+  try {
+    httpsOnlyResult = await syncHttpsOnlyUpgrade(settings, apiOverride);
+  } catch (error) {
+    httpsOnlyResult = { ok: false, active: false, error: error instanceof Error ? error.message : String(error) };
+  }
+  const errors = [
+    staticResult.error,
+    exceptionResult.error,
+    tempPauseResult.error,
+    customBlockResult.error,
+    httpsOnlyResult.error,
+  ].filter(Boolean);
   const report: AdblockReconcileReport = {
-    ok: staticResult.ok && exceptionResult.ok,
+    ok: staticResult.ok && exceptionResult.ok && tempPauseResult.ok && customBlockResult.ok && httpsOnlyResult.ok,
     staticOk: staticResult.ok,
     exceptionsOk: exceptionResult.ok,
+    timedPausesOk: tempPauseResult.ok,
+    customBlockOk: customBlockResult.ok,
+    httpsOnlyOk: httpsOnlyResult.ok,
+    quotaError: staticResult.quotaError === true,
     enabledRulesets: staticResult.enabledRulesets,
     exceptionHosts: exceptionResult.activeHosts,
+    timedPauseHosts: tempPauseResult.activeHosts,
+    blockedDomains: customBlockResult.activeHosts,
+    httpsOnlyActive: httpsOnlyResult.active,
   };
   if (!report.ok) report.error = errors.join('; ') || 'Adblock synchronization failed.';
   return report;
@@ -334,6 +830,12 @@ export interface AdblockSiteState {
   exceptionActive: boolean;
   protectionActive: boolean;
   applyWarning: boolean;
+  timedPause: { expiresAt: number | null } | null;
+  customBlocked: boolean;
+  customBlockedOverriddenByException: boolean;
+  canQuickBlock: boolean;
+  httpsOnly: boolean;
+  adblockEnabled?: boolean;
 }
 
 // Narrow per-site state for the popup toggle. The hostname comes from the
@@ -342,32 +844,52 @@ export async function getAdblockSiteState(
   tabUrl: unknown,
   settings: AdblockSettingsView | null | undefined,
   incognito: boolean,
-  apiOverride?: DeclarativeNetRequestApi & SessionRulesApi | null
+  apiOverride?: AdblockApiOverride,
+  tempPauses?: TempPauseMap | null,
+  now = Date.now()
 ): Promise<AdblockSiteState> {
   const hostname = exceptionHostnameFromUrl(tabUrl);
   const snapshot = await getAdblockState(settings, apiOverride);
   const flagsOn = snapshot.enabled && (snapshot.blockAds || snapshot.blockTrackers);
+  const anyLayerOn = flagsOn || snapshot.httpsOnly || snapshot.customBlockedCount > 0;
+  const { entries: activePauses } = pruneTempPauses(tempPauses, now);
+  const pauseEntry = hostname ? (activePauses[hostname] || null) : null;
+  const blockedDomains = readFilteringControls(settings).blockedDomains;
+  const customBlocked = Boolean(hostname && Object.prototype.hasOwnProperty.call(blockedDomains, hostname));
+  const canQuickBlock = Boolean(hostname && snapshot.available && incognito !== true && !isLoopbackHost(hostname));
   const base = {
     hostname,
     disabledByUser: false,
     exceptionActive: false,
     protectionActive: false,
     applyWarning: false,
+    timedPause: null,
+    customBlocked,
+    customBlockedOverriddenByException: false,
+    canQuickBlock,
+    httpsOnly: snapshot.httpsOnly,
+    adblockEnabled: snapshot.enabled,
   };
-  if (!hostname || !snapshot.available || !flagsOn || incognito === true) {
+  if (!hostname || !snapshot.available || !anyLayerOn || incognito === true) {
     return { eligible: false, ...base };
   }
   const disabledByUser = Object.prototype.hasOwnProperty.call(
     settings?.adTrackerProtection?.disabledSites || {}, hostname
   );
-  let liveFilters: string[] = [];
+  let liveExceptionFilters: string[] = [];
+  let livePauseFilters: string[] = [];
   let verified = false;
   try {
-    const api = resolveSessionApi(apiOverride === undefined ? null : apiOverride);
+    const api = resolveSessionApi(apiOverride);
     if (api) {
       const rules = await api.getSessionRules();
-      liveFilters = (Array.isArray(rules) ? rules : [])
+      const list = Array.isArray(rules) ? rules : [];
+      liveExceptionFilters = list
         .filter((rule) => isSiteExceptionId(rule?.id))
+        .map((rule) => (rule.condition && typeof rule.condition.urlFilter === 'string' ? rule.condition.urlFilter : null))
+        .filter((filter): filter is string => typeof filter === 'string');
+      livePauseFilters = list
+        .filter((rule) => isTempPauseId(rule?.id))
         .map((rule) => (rule.condition && typeof rule.condition.urlFilter === 'string' ? rule.condition.urlFilter : null))
         .filter((filter): filter is string => typeof filter === 'string');
       verified = true;
@@ -376,24 +898,50 @@ export async function getAdblockSiteState(
     verified = false;
   }
   if (!verified) {
-    return { eligible: true, hostname, disabledByUser, exceptionActive: false, protectionActive: false, applyWarning: true };
+    return {
+      eligible: true,
+      hostname,
+      disabledByUser,
+      exceptionActive: false,
+      protectionActive: false,
+      applyWarning: true,
+      timedPause: pauseEntry ? { expiresAt: pauseEntry.expiresAt } : null,
+      customBlocked,
+      customBlockedOverriddenByException: customBlocked && disabledByUser,
+      canQuickBlock,
+      httpsOnly: snapshot.httpsOnly,
+      adblockEnabled: snapshot.enabled,
+    };
   }
   const [httpFilter, httpsFilter] = siteExceptionRuleFilters(hostname);
-  const exceptionActive = liveFilters.includes(httpFilter) && liveFilters.includes(httpsFilter);
+  const exceptionActive = liveExceptionFilters.includes(httpFilter) && liveExceptionFilters.includes(httpsFilter);
+  const timedPauseActive = livePauseFilters.includes(httpFilter) && livePauseFilters.includes(httpsFilter);
   const runtime = adblockRuntimeStatus({ ...snapshot, enabledRulesets: snapshot.enabledRulesets });
-  const protectionActive = runtime === 'active' && !exceptionActive;
+  const protectionActive = runtime === 'active' && !exceptionActive && !timedPauseActive;
+  const pauseMismatch = Boolean(pauseEntry) !== timedPauseActive;
   return {
     eligible: true,
     hostname,
     disabledByUser,
     exceptionActive,
     protectionActive,
-    applyWarning: disabledByUser !== exceptionActive,
+    applyWarning: disabledByUser !== exceptionActive || pauseMismatch,
+    timedPause: pauseEntry ? { expiresAt: pauseEntry.expiresAt } : null,
+    customBlocked,
+    customBlockedOverriddenByException: customBlocked && (disabledByUser || exceptionActive),
+    canQuickBlock,
+    httpsOnly: snapshot.httpsOnly,
+    adblockEnabled: snapshot.enabled,
   };
 }
 
-function resolveApi(override?: DeclarativeNetRequestApi | null): DeclarativeNetRequestApi | null {
-  if (override) return override;
+function resolveApi(override?: Partial<DeclarativeNetRequestApi> | null): DeclarativeNetRequestApi | null {
+  if (override !== undefined) {
+    if (override && typeof override.getEnabledRulesets === 'function' && typeof override.updateEnabledRulesets === 'function') {
+      return override as DeclarativeNetRequestApi;
+    }
+    return null;
+  }
   try {
     const api = (globalThis as { chrome?: typeof chrome }).chrome?.declarativeNetRequest;
     if (api && typeof api.getEnabledRulesets === 'function' && typeof api.updateEnabledRulesets === 'function') {
@@ -410,9 +958,9 @@ function resolveApi(override?: DeclarativeNetRequestApi | null): DeclarativeNetR
 // service-worker startup cannot crash.
 export async function syncAdblockRulesets(
   settings: AdblockSettingsView | null | undefined,
-  apiOverride?: DeclarativeNetRequestApi | null
+  apiOverride?: Partial<DeclarativeNetRequestApi> | null
 ): Promise<AdblockSyncResult> {
-  const api = resolveApi(apiOverride === undefined ? null : apiOverride);
+  const api = resolveApi(apiOverride);
   if (!api) return { ok: false, enabledRulesets: [], error: 'Declarative Net Request is unavailable.' };
   const wanted = desiredRulesets(settings);
   try {
@@ -427,7 +975,12 @@ export async function syncAdblockRulesets(
     }
     return { ok: true, enabledRulesets: wanted };
   } catch (error) {
-    return { ok: false, enabledRulesets: [], error: error instanceof Error ? error.message : String(error) };
+    return {
+      ok: false,
+      enabledRulesets: [],
+      quotaError: isQuotaError(error),
+      error: error instanceof Error ? error.message : String(error),
+    };
   }
 }
 
@@ -476,6 +1029,20 @@ export function applyAdTrackerPatch(
   for (const key of ['enabled', 'blockAds', 'blockTrackers'] as const) {
     if (typeof candidate[key] === 'boolean') next[key] = candidate[key];
   }
+  return next;
+}
+
+export function applyFilteringControlsPatch(
+  current: FilteringControls,
+  patch: unknown
+): FilteringControls {
+  const next: FilteringControls = {
+    httpsOnly: current.httpsOnly,
+    blockedDomains: current.blockedDomains,
+  };
+  if (!patch || typeof patch !== 'object') return next;
+  const candidate = patch as Record<string, unknown>;
+  if (typeof candidate.httpsOnly === 'boolean') next.httpsOnly = candidate.httpsOnly;
   return next;
 }
 
@@ -546,15 +1113,32 @@ export function adblockStatusPresentation(status: AdblockRuntimeStatus): { label
 // the live ruleset state so the UI can distinguish intent from reality.
 export async function getAdblockState(
   settings: AdblockSettingsView | null | undefined,
-  apiOverride?: DeclarativeNetRequestApi | null
+  apiOverride?: Partial<DeclarativeNetRequestApi> | null
 ): Promise<AdblockState> {
   const flags = readFlags(settings);
-  const api = resolveApi(apiOverride === undefined ? null : apiOverride);
+  const filtering = readFilteringControls(settings);
+  const customBlockedCount = Object.keys(filtering.blockedDomains).length;
+  const api = resolveApi(apiOverride);
   if (!api) {
-    return { available: false, enabled: flags.enabled, blockAds: flags.blockAds, blockTrackers: flags.blockTrackers, adsActive: false, trackersActive: false, enabledRulesets: [] };
+    return {
+      available: false,
+      enabled: flags.enabled,
+      blockAds: flags.blockAds,
+      blockTrackers: flags.blockTrackers,
+      adsActive: false,
+      trackersActive: false,
+      enabledRulesets: [],
+      httpsOnly: filtering.httpsOnly,
+      customBlockedCount,
+      availableStaticRuleCount: null,
+      lowHeadroom: false,
+    };
   }
   try {
-    const enabled = await api.getEnabledRulesets();
+    const [enabled, headroom] = await Promise.all([
+      api.getEnabledRulesets(),
+      getStaticRuleHeadroom(apiOverride),
+    ]);
     const live = new Set(Array.isArray(enabled) ? enabled : []);
     return {
       available: true,
@@ -564,8 +1148,24 @@ export async function getAdblockState(
       adsActive: live.has(AD_RULESET_ID),
       trackersActive: live.has(TRACKER_RULESET_ID),
       enabledRulesets: [...live],
+      httpsOnly: filtering.httpsOnly,
+      customBlockedCount,
+      availableStaticRuleCount: headroom.availableStaticRuleCount,
+      lowHeadroom: headroom.lowHeadroom,
     };
   } catch (_) {
-    return { available: false, enabled: flags.enabled, blockAds: flags.blockAds, blockTrackers: flags.blockTrackers, adsActive: false, trackersActive: false, enabledRulesets: [] };
+    return {
+      available: false,
+      enabled: flags.enabled,
+      blockAds: flags.blockAds,
+      blockTrackers: flags.blockTrackers,
+      adsActive: false,
+      trackersActive: false,
+      enabledRulesets: [],
+      httpsOnly: filtering.httpsOnly,
+      customBlockedCount,
+      availableStaticRuleCount: null,
+      lowHeadroom: false,
+    };
   }
 }

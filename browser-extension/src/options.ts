@@ -80,6 +80,124 @@ async function renderAdblockOptions(): Promise<void> {
   const warning = document.getElementById('adblock-options-warning')!;
   warning.hidden = !view.showApplyWarning;
   if (view.showApplyWarning) warning.textContent = 'The settings could not be fully applied. Some ad or tracker requests may not be blocked.';
+  const headroom = document.getElementById('adblock-headroom-warning');
+  if (headroom) {
+    const showHeadroom = Boolean(state && (state.quotaError || state.lowHeadroom));
+    headroom.hidden = !showHeadroom;
+    if (showHeadroom && state) {
+      headroom.textContent = state.quotaError
+        ? "Chrome's shared static-ruleset quota across extensions was reached while applying rules. Disabling another filtering extension may free rule capacity."
+        : `Chrome's shared static-ruleset headroom across extensions is low (${(state.availableStaticRuleCount ?? 0).toLocaleString()} rules remaining). Disabling another filtering extension may help prevent rule limits.`;
+    }
+  }
+  const httpsOnly = document.getElementById('https-only-enabled') as HTMLInputElement | null;
+  if (httpsOnly) {
+    httpsOnly.checked = state ? state.httpsOnly === true : settings?.filteringControls?.httpsOnly === true;
+    httpsOnly.disabled = view.status === 'unavailable';
+  }
+  renderTimedPauses(Array.isArray(state?.timedPauses) ? state!.timedPauses! : []);
+}
+
+function renderTimedPauses(pauses: Array<{ hostname: string; expiresAt: number | null; createdAt: string }>): void {
+  const container = document.getElementById('temp-pauses-list');
+  if (!container) return;
+  container.replaceChildren();
+  if (!pauses.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'None.';
+    container.appendChild(empty);
+    return;
+  }
+  for (const entry of pauses) {
+    const row = document.createElement('div');
+    row.className = 'row history-item';
+    const copy = document.createElement('div');
+    const title = document.createElement('h3');
+    title.textContent = entry.hostname;
+    const meta = document.createElement('div');
+    meta.className = 'history-meta';
+    meta.textContent = entry.expiresAt === null
+      ? 'Paused for this session'
+      : `Paused until ${new Date(entry.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
+    copy.append(title, meta);
+    const resume = document.createElement('button');
+    resume.className = 'button small';
+    resume.textContent = 'Resume';
+    resume.addEventListener('click', async () => {
+      try {
+        await send('SET_TIMED_SITE_PAUSE', { hostname: entry.hostname, duration: 'resume' });
+      } catch (_) {
+        // Fall through to refresh authoritative state.
+      }
+      await renderAdblockOptions();
+    });
+    row.append(copy, resume);
+    container.appendChild(row);
+  }
+}
+
+function showCustomBlockMessage(message: string, warning = false): void {
+  const element = document.getElementById('custom-block-message');
+  if (!element) return;
+  element.hidden = !message;
+  element.textContent = message;
+  element.className = `notice${warning ? ' warning' : ''}`;
+}
+
+async function renderCustomBlocklist(): Promise<void> {
+  const container = document.getElementById('custom-block-list');
+  const countEl = document.getElementById('custom-block-count');
+  if (!container) return;
+  let hosts: Array<{ hostname: string; createdAt: string | null }> = [];
+  let max = 1000;
+  try {
+    const result = await send<{ hosts?: Array<{ hostname: string; createdAt: string | null }>; count?: number; max?: number }>('GET_CUSTOM_BLOCKLIST');
+    hosts = Array.isArray(result.hosts) ? result.hosts : [];
+    if (typeof result.max === 'number') max = result.max;
+  } catch (_) {
+    hosts = [];
+  }
+  if (countEl) countEl.textContent = `${hosts.length} / ${max}`;
+  const exceptions = settings?.adTrackerProtection?.disabledSites || {};
+  container.replaceChildren();
+  if (!hosts.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty';
+    empty.textContent = 'None.';
+    container.appendChild(empty);
+    return;
+  }
+  for (const entry of hosts) {
+    const row = document.createElement('div');
+    row.className = 'row history-item';
+    const copy = document.createElement('div');
+    const title = document.createElement('h3');
+    title.textContent = entry.hostname;
+    copy.append(title);
+    if (Object.prototype.hasOwnProperty.call(exceptions, entry.hostname)) {
+      const meta = document.createElement('div');
+      meta.className = 'history-meta';
+      meta.textContent = 'Overridden by site exception above.';
+      copy.append(meta);
+    }
+    const remove = document.createElement('button');
+    remove.className = 'button small';
+    remove.textContent = 'Remove';
+    remove.setAttribute('aria-label', `Unblock ${entry.hostname}`);
+    remove.addEventListener('click', async () => {
+      try {
+        await send('SET_CUSTOM_BLOCKED_DOMAIN', { hostname: entry.hostname, blocked: false });
+        showCustomBlockMessage('');
+      } catch (error) {
+        showCustomBlockMessage(error instanceof Error ? error.message : String(error), true);
+      }
+      await renderCustomBlocklist();
+      await renderAdblockOptions();
+    });
+    row.append(copy, remove);
+    container.appendChild(row);
+  }
 }
 
 async function updateAdblock(patch: { enabled?: boolean; blockAds?: boolean; blockTrackers?: boolean }): Promise<void> {
@@ -130,6 +248,7 @@ async function renderAdblockSiteExceptions(): Promise<void> {
         // Fall through to refresh for authoritative state.
       }
       await renderAdblockSiteExceptions();
+      await renderCustomBlocklist();
       await renderAdblockOptions();
     });
     row.append(copy, remove);
@@ -149,6 +268,7 @@ async function refresh(): Promise<void> {
   renderProviders(await send<ProviderDescriptor[]>('GET_PROVIDER_DESCRIPTORS')); renderSites(); renderThemes();
   await renderAdblockOptions();
   await renderAdblockSiteExceptions();
+  await renderCustomBlocklist();
   if (!settings.onboarding.confirmedAt) showProviderMessage('Online requests remain suspended until you confirm the first-run disclosure.', true);
 }
 
@@ -156,6 +276,36 @@ document.getElementById('credential-protection')!.addEventListener('change', (ev
 document.getElementById('adblock-opt-enabled')!.addEventListener('change', (event) => void updateAdblock({ enabled: (event.target as HTMLInputElement).checked }));
 document.getElementById('adblock-opt-ads')!.addEventListener('change', (event) => void updateAdblock({ blockAds: (event.target as HTMLInputElement).checked }));
 document.getElementById('adblock-opt-trackers')!.addEventListener('change', (event) => void updateAdblock({ blockTrackers: (event.target as HTMLInputElement).checked }));
+document.getElementById('https-only-enabled')?.addEventListener('change', async (event) => {
+  const input = event.target as HTMLInputElement;
+  try {
+    await update({ filteringControls: { httpsOnly: input.checked } });
+  } catch (error) {
+    showProviderMessage(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    await renderAdblockOptions();
+  }
+});
+document.getElementById('custom-block-add')?.addEventListener('click', async () => {
+  const input = document.getElementById('custom-block-input') as HTMLInputElement | null;
+  if (!input) return;
+  try {
+    const result = await send<{ hostname: string; ok?: boolean; error?: string; clearedTimedPause?: boolean; overriddenByException?: boolean }>('SET_CUSTOM_BLOCKED_DOMAIN', {
+      hostname: input.value,
+      blocked: true,
+    });
+    input.value = '';
+    const messages: string[] = [];
+    if (result.clearedTimedPause) messages.push(`Cleared timed pause for ${result.hostname} so blocking takes effect immediately.`);
+    if (result.overriddenByException) messages.push(`${result.hostname} is in your site exceptions, which override this block.`);
+    if (result.ok === false && result.error) messages.push(result.error);
+    showCustomBlockMessage(messages.join(' ') || `Blocked ${result.hostname}.`, Boolean(result.overriddenByException || result.ok === false));
+    await renderCustomBlocklist();
+    await renderAdblockOptions();
+  } catch (error) {
+    showCustomBlockMessage(error instanceof Error ? error.message : String(error), true);
+  }
+});
 document.getElementById('online-global')!.addEventListener('change', (event) => {
   const input = event.target as HTMLInputElement;
   const enabled = input.checked;

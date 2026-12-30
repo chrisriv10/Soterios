@@ -95,6 +95,16 @@ function renderAdblock(state: AdblockState | null): void {
   const warning = document.getElementById('adblock-warning')!;
   warning.hidden = !view.showApplyWarning;
   if (view.showApplyWarning) warning.textContent = 'The settings could not be fully applied. Some ad or tracker requests may not be blocked.';
+  const headroom = document.getElementById('adblock-headroom-warning');
+  if (headroom) {
+    const showHeadroom = Boolean(state && (state.quotaError || state.lowHeadroom));
+    headroom.hidden = !showHeadroom;
+    if (showHeadroom && state) {
+      headroom.textContent = state.quotaError
+        ? "Chrome's shared static-ruleset quota across extensions was reached. Some filter rules may not be active."
+        : `Chrome's shared static-ruleset headroom across extensions is low (${(state.availableStaticRuleCount ?? 0).toLocaleString()} rules remaining).`;
+    }
+  }
 }
 
 async function loadAdblock(): Promise<void> {
@@ -123,12 +133,39 @@ async function updateAdblock(patch: { enabled?: boolean; blockAds?: boolean; blo
 }
 
 let adblockSiteHostname: string | null = null;
+let adblockQuickBlockHost: string | null = null;
+let adblockQuickBlocked = false;
+
+function formatPauseLabel(timedPause: { expiresAt: number | null }): string {
+  if (timedPause.expiresAt === null) return 'Paused for this session';
+  const time = new Date(timedPause.expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `Paused until ${time}`;
+}
 
 function renderAdblockSite(state: AdblockSiteState | null): void {
   const pill = document.getElementById('adblock-site-status')!;
   const toggle = document.getElementById('adblock-site-toggle') as HTMLInputElement;
   const host = document.getElementById('adblock-site-host')!;
   const note = document.getElementById('adblock-site-note')!;
+  const pauseBanner = document.getElementById('adblock-temp-pause-banner');
+  const pauseText = document.getElementById('adblock-temp-pause-text');
+  const pauseActions = document.getElementById('adblock-pause-actions');
+  const quickBlockBtn = document.getElementById('adblock-quick-block') as HTMLButtonElement | null;
+
+  if (quickBlockBtn) {
+    if (state?.canQuickBlock && state.hostname) {
+      adblockQuickBlockHost = state.hostname;
+      adblockQuickBlocked = Boolean(state.customBlocked);
+      quickBlockBtn.hidden = false;
+      quickBlockBtn.disabled = false;
+      quickBlockBtn.textContent = adblockQuickBlocked ? `Unblock ${state.hostname}` : `Block ${state.hostname}`;
+    } else {
+      adblockQuickBlockHost = null;
+      adblockQuickBlocked = false;
+      quickBlockBtn.hidden = true;
+    }
+  }
+
   if (!state || !state.eligible || !state.hostname) {
     pill.textContent = 'Unavailable';
     pill.className = 'status degraded';
@@ -136,7 +173,9 @@ function renderAdblockSite(state: AdblockSiteState | null): void {
     toggle.disabled = true;
     host.textContent = '';
     note.hidden = false;
-    note.textContent = 'Site controls require an HTTP or HTTPS page with ad and tracker blocking enabled.';
+    note.textContent = 'Site controls require an HTTP or HTTPS page with filtering enabled.';
+    if (pauseBanner) pauseBanner.hidden = true;
+    if (pauseActions) pauseActions.hidden = true;
     adblockSiteHostname = null;
     return;
   }
@@ -146,21 +185,40 @@ function renderAdblockSite(state: AdblockSiteState | null): void {
   // exact-host exception for the displayed hostname only.
   toggle.checked = !state.disabledByUser;
   toggle.disabled = false;
-  note.hidden = true;
-  if (state.exceptionActive) {
-    pill.textContent = 'Off';
-    pill.className = 'status unknown';
-  } else if (state.protectionActive) {
-    pill.textContent = 'On';
-    pill.className = 'status healthy';
+  const notes: string[] = [];
+  if (state.timedPause) {
+    pill.textContent = 'Paused';
+    pill.className = 'status warning';
+    if (pauseBanner && pauseText) {
+      pauseText.textContent = formatPauseLabel(state.timedPause);
+      pauseBanner.hidden = false;
+    }
+    if (pauseActions) pauseActions.hidden = true;
   } else {
-    pill.textContent = 'Needs attention';
-    pill.className = 'status warn';
+    if (pauseBanner) pauseBanner.hidden = true;
+    if (pauseActions) pauseActions.hidden = state.disabledByUser;
+    if (state.exceptionActive) {
+      pill.textContent = 'Off';
+      pill.className = 'status unknown';
+    } else if (state.protectionActive) {
+      pill.textContent = 'On';
+      pill.className = 'status healthy';
+    } else if (!state.applyWarning && !state.adblockEnabled && (state.httpsOnly || state.customBlocked)) {
+      pill.textContent = 'On (custom)';
+      pill.className = 'status healthy';
+    } else {
+      pill.textContent = 'Needs attention';
+      pill.className = 'status warn';
+    }
+  }
+  if (state.customBlockedOverriddenByException) {
+    notes.push('This domain is on your personal blocklist, but your site exception overrides the block.');
   }
   if (state.applyWarning) {
-    note.hidden = false;
-    note.textContent = 'The site setting could not be confirmed. Check its status and try again.';
+    notes.push('The site setting could not be confirmed. Check its status and try again.');
   }
+  note.hidden = notes.length === 0;
+  note.textContent = notes.join(' ');
 }
 
 async function loadAdblockSite(): Promise<void> {
@@ -186,6 +244,46 @@ async function updateAdblockSite(disabled: boolean): Promise<void> {
     adblockBusy = false;
   }
 }
+
+async function setTimedSitePause(duration: '15m' | '1h' | 'session' | 'resume'): Promise<void> {
+  if (adblockBusy || !adblockSiteHostname) return;
+  adblockBusy = true;
+  try {
+    renderAdblockSite(await send<AdblockSiteState>('SET_TIMED_SITE_PAUSE', {
+      hostname: adblockSiteHostname,
+      duration,
+    }));
+  } catch (error) {
+    const note = document.getElementById('adblock-site-note');
+    if (note) {
+      note.hidden = false;
+      note.textContent = error instanceof Error ? error.message : String(error);
+    }
+  } finally {
+    await loadAdblock();
+    adblockBusy = false;
+  }
+}
+
+async function toggleQuickBlock(): Promise<void> {
+  if (adblockBusy || !adblockQuickBlockHost) return;
+  adblockBusy = true;
+  try {
+    await send('SET_CUSTOM_BLOCKED_DOMAIN', {
+      hostname: adblockQuickBlockHost,
+      blocked: !adblockQuickBlocked,
+    });
+  } catch (error) {
+    const note = document.getElementById('adblock-site-note');
+    if (note) {
+      note.hidden = false;
+      note.textContent = error instanceof Error ? error.message : String(error);
+    }
+  } finally {
+    await Promise.all([loadAdblock(), loadAdblockSite()]);
+    adblockBusy = false;
+  }
+}
 async function loadActivity(): Promise<void> {
   const { events } = await send<{ events: ProtectionEvent[] }>('GET_HISTORY'); const container = document.getElementById('recent-activity')!; container.replaceChildren();
   if (!events.length) { const empty = document.createElement('div'); empty.className = 'empty'; empty.textContent = 'No findings recorded.'; container.appendChild(empty); return; }
@@ -204,6 +302,11 @@ document.getElementById('open-history')!.addEventListener('click', () => chrome.
 (document.getElementById('adblock-ads') as HTMLInputElement).addEventListener('change', (event) => void updateAdblock({ blockAds: (event.target as HTMLInputElement).checked }));
 (document.getElementById('adblock-trackers') as HTMLInputElement).addEventListener('change', (event) => void updateAdblock({ blockTrackers: (event.target as HTMLInputElement).checked }));
 (document.getElementById('adblock-site-toggle') as HTMLInputElement).addEventListener('change', (event) => void updateAdblockSite(!(event.target as HTMLInputElement).checked));
+document.getElementById('adblock-pause-15m')?.addEventListener('click', () => void setTimedSitePause('15m'));
+document.getElementById('adblock-pause-1h')?.addEventListener('click', () => void setTimedSitePause('1h'));
+document.getElementById('adblock-pause-session')?.addEventListener('click', () => void setTimedSitePause('session'));
+document.getElementById('adblock-temp-pause-resume')?.addEventListener('click', () => void setTimedSitePause('resume'));
+document.getElementById('adblock-quick-block')?.addEventListener('click', () => void toggleQuickBlock());
 document.getElementById('open-desktop-app')?.addEventListener('click', async (event) => {
   const button = event.currentTarget as HTMLButtonElement;
   button.disabled = true;
