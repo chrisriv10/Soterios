@@ -471,43 +471,101 @@ describe('performanceModes snooze helpers & mode listener', () => {
   });
 });
 
+function setupFirewallIpc(settings = {}) {
+  const handlers = new Map();
+  const db = new FakeDb(settings);
+  const requests = [];
+  const ipcPath = require.resolve('../src/main/ipc/firewall');
+  const cached = require.cache[ipcPath];
+  const origLoad = Module._load;
+  Module._load = function (request, parent, isMain) {
+    if (request === 'electron') {
+      return {
+        ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
+        dialog: {},
+        BrowserWindow: { getFocusedWindow: () => null }
+      };
+    }
+    if (request === '../ipc/_shared') {
+      return {
+        async requestText(url) {
+          requests.push(url);
+          return { statusCode: 200, body: '{"success":true}' };
+        }
+      };
+    }
+    return origLoad.apply(this, arguments);
+  };
+  try {
+    delete require.cache[ipcPath];
+    const { register } = require('../src/main/ipc/firewall');
+    register(null, { db, firewallManager: new MockFirewallManager() });
+    return { handlers, db, requests };
+  } finally {
+    Module._load = origLoad;
+    if (cached) require.cache[ipcPath] = cached;
+    else delete require.cache[ipcPath];
+  }
+}
+
+describe('ipc/firewall IP validation', () => {
+  for (const ip of ['999.999.999.999', ':::', '', '   ', 42, null, ['192.0.2.1']]) {
+    it(`rejects ${JSON.stringify(ip)} without trusting it`, () => {
+      const { handlers, db } = setupFirewallIpc();
+      assert.throws(() => handlers.get('firewall:trustConnection')({}, ip), {
+        message: 'Invalid address.'
+      });
+      assert.deepEqual(db.getSetting('firewall.trustedIps', []), []);
+    });
+
+    it(`rejects ${JSON.stringify(ip)} before WHOIS lookup`, async () => {
+      const { handlers, requests } = setupFirewallIpc();
+      await assert.rejects(handlers.get('network:whois')({}, ip), {
+        message: 'Invalid address.'
+      });
+      assert.deepEqual(requests, []);
+    });
+  }
+
+  for (const ip of ['192.0.2.1', '2001:db8::1']) {
+    it(`stores ${ip} once even with surrounding whitespace`, () => {
+      const { handlers, db } = setupFirewallIpc();
+      const trust = handlers.get('firewall:trustConnection');
+      assert.deepEqual(trust({}, ip), [ip]);
+      assert.deepEqual(trust({}, `  ${ip}  `), [ip]);
+      assert.deepEqual(db.getSetting('firewall.trustedIps'), [ip]);
+    });
+
+    it(`looks up ${ip} without surrounding whitespace`, async () => {
+      const { handlers, requests } = setupFirewallIpc();
+      const whois = handlers.get('network:whois');
+      const url = `https://ipwho.is/${encodeURIComponent(ip)}`;
+      assert.equal((await whois({}, ip)).found, true);
+      assert.equal((await whois({}, `  ${ip}  `)).found, true);
+      assert.deepEqual(requests, [url, url]);
+    });
+  }
+});
+
 describe('ipc/firewall Privacy Mode gate on network:whois', () => {
   it('blocks WHOIS lookup when Privacy Mode is on or externalLookups is off', async () => {
-    const handlers = new Map();
-    const origLoad = Module._load;
-    Module._load = function (request, parent, isMain) {
-      if (request === 'electron') {
-        return {
-          ipcMain: { handle: (ch, fn) => handlers.set(ch, fn) },
-          dialog: {},
-          BrowserWindow: { getFocusedWindow: () => null }
-        };
-      }
-      return origLoad.apply(this, arguments);
-    };
-    try {
-      const ipcFirewallPath = require.resolve('../src/main/ipc/firewall');
-      delete require.cache[ipcFirewallPath];
-      const { register } = require('../src/main/ipc/firewall');
-      const db = new FakeDb({ 'feature.privacyMode': true, 'feature.externalLookups': true });
-      register(null, { db, firewallManager: new MockFirewallManager() });
-      assert.ok(handlers.has('firewall:previewAppRule'));
-      assert.ok(handlers.has('firewall:createAppRule'));
+    const { handlers, db } = setupFirewallIpc({
+      'feature.privacyMode': true, 'feature.externalLookups': true
+    });
+    assert.ok(handlers.has('firewall:previewAppRule'));
+    assert.ok(handlers.has('firewall:createAppRule'));
 
-      await assert.rejects(
-        () => handlers.get('network:whois')({}, '8.8.8.8'),
-        /Privacy Mode|external lookups/i
-      );
+    await assert.rejects(
+      () => handlers.get('network:whois')({}, '8.8.8.8'),
+      /Privacy Mode|external lookups/i
+    );
 
-      db.setSetting('feature.privacyMode', false);
-      db.setSetting('feature.externalLookups', false);
-      await assert.rejects(
-        () => handlers.get('network:whois')({}, '8.8.8.8'),
-        /Privacy Mode|external lookups/i
-      );
-    } finally {
-      Module._load = origLoad;
-    }
+    db.setSetting('feature.privacyMode', false);
+    db.setSetting('feature.externalLookups', false);
+    await assert.rejects(
+      () => handlers.get('network:whois')({}, '8.8.8.8'),
+      /Privacy Mode|external lookups/i
+    );
   });
 });
 
