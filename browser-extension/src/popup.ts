@@ -11,6 +11,54 @@ function statusPresentation(verdict: ProtectionVerdict | null, confirmed: boolea
   if (verdict.verdict === 'warning') return { label: 'Review advised', mark: '!', className: 'warning' };
   return { label: 'No known indicators found', mark: '✓', className: 'clear' };
 }
+type DesktopStatus = { state: 'connected' | 'standalone' | 'disabled' | 'permission_required'; privacyMode: boolean; capabilities: string[] };
+
+function renderDesktopStatus(status: DesktopStatus): void {
+  const pill = document.getElementById('desktop-status')!;
+  const note = document.getElementById('desktop-note');
+  const openBtn = document.getElementById('open-desktop-app') as HTMLButtonElement | null;
+  const settingsLink = document.getElementById('desktop-settings-link') as HTMLAnchorElement | null;
+  if (status.state === 'connected') {
+    pill.textContent = 'Connected to Soterios';
+    pill.className = 'status healthy';
+    if (note) {
+      note.hidden = !status.privacyMode;
+      note.textContent = status.privacyMode ? 'Desktop Privacy Mode is active — optional online lookups are paused.' : '';
+    }
+    if (openBtn) { openBtn.hidden = false; openBtn.disabled = false; }
+    if (settingsLink) settingsLink.hidden = true;
+  } else if (status.state === 'standalone') {
+    pill.textContent = 'Standalone';
+    pill.className = 'status unknown';
+    if (note) {
+      note.hidden = false;
+      note.textContent = 'Desktop closed — local checks and static blocking stay active.';
+    }
+    if (openBtn) { openBtn.hidden = false; openBtn.disabled = false; }
+    if (settingsLink) settingsLink.hidden = true;
+  } else if (status.state === 'permission_required') {
+    pill.textContent = 'Permission needed';
+    pill.className = 'status warning';
+    if (note) { note.hidden = true; note.textContent = ''; }
+    if (openBtn) openBtn.hidden = true;
+    if (settingsLink) settingsLink.hidden = false;
+  } else {
+    pill.textContent = 'Desktop link disabled';
+    pill.className = 'status unknown';
+    if (note) { note.hidden = true; note.textContent = ''; }
+    if (openBtn) openBtn.hidden = true;
+    if (settingsLink) settingsLink.hidden = false;
+  }
+}
+
+async function loadDesktopStatus(): Promise<void> {
+  try {
+    renderDesktopStatus(await send<DesktopStatus>('GET_DESKTOP_STATUS'));
+  } catch (_) {
+    renderDesktopStatus({ state: 'standalone', privacyMode: false, capabilities: [] });
+  }
+}
+
 function renderState(state: PopupState): void {
   applyTheme(state.display.theme); setText('current-domain', state.domain || 'This browser page');
   const presentation = statusPresentation(state.verdict, Boolean(state.settings.onboarding.confirmedAt));
@@ -19,7 +67,8 @@ function renderState(state: PopupState): void {
   const reasons = state.verdict?.reasons || [];
   setText('site-reasons', reasons.length ? reasons.map(reasonLabel).join(' · ') : 'No known risks were found by the currently available protection signals. This is not a guarantee that a site is safe.');
   const feed = document.getElementById('feed-status')!; feed.textContent = state.feed.stale ? 'Stale' : `v${state.feed.version} · ${formatContact(state.feed.generatedAt)}`; feed.className = `status ${state.feed.stale ? 'degraded' : 'healthy'}`;
-  const desktop = document.getElementById('desktop-status')!; desktop.textContent = state.desktop === 'configured' ? 'Configured' : state.desktop === 'permission_required' ? 'Permission needed' : 'Not enabled'; desktop.className = `status ${state.desktop === 'configured' ? 'healthy' : 'unknown'}`;
+  if (state.desktop === 'not_enabled') renderDesktopStatus({ state: 'disabled', privacyMode: false, capabilities: [] });
+  else if (state.desktop === 'permission_required') renderDesktopStatus({ state: 'permission_required', privacyMode: false, capabilities: [] });
   const paused = reasons.includes('SITE_PAUSED'); (document.getElementById('resume-site') as HTMLButtonElement).hidden = !paused; (document.getElementById('pause-hour') as HTMLButtonElement).hidden = paused; (document.getElementById('pause-site') as HTMLButtonElement).hidden = paused;
 }
 async function loadState(): Promise<void> { try { renderState(await send<PopupState>('GET_STATE')); } catch (error) { setText('site-status', 'Unavailable'); setText('site-reasons', error instanceof Error ? error.message : String(error)); } }
@@ -145,7 +194,7 @@ async function loadActivity(): Promise<void> {
 document.querySelectorAll<HTMLButtonElement>('.tab').forEach((tab) => tab.addEventListener('click', () => { document.querySelectorAll<HTMLButtonElement>('.tab').forEach((candidate) => candidate.setAttribute('aria-selected', String(candidate === tab))); document.querySelectorAll<HTMLElement>('.view').forEach((view) => { view.hidden = view.id !== tab.dataset.view; }); if (tab.dataset.view === 'activity-view') void loadActivity(); }));
 const passwordInput = document.getElementById('password-input') as HTMLInputElement;
 passwordInput.addEventListener('input', async () => { const result = await send<{ score: number; label: string; suggestions: string[] }>('ANALYZE_PASSWORD', { password: passwordInput.value }); (document.getElementById('strength-meter') as HTMLElement).style.width = `${result.score * 25}%`; setText('strength-result', `${result.label}. ${result.suggestions.join(' ')}`); });
-document.getElementById('check-password')!.addEventListener('click', async () => { const output = document.getElementById('hibp-result')!; output.hidden = false; output.textContent = 'Checking password…'; try { const result = await send<{ hibp: { found: boolean; count: number } | null; serviceState: string }>('CHECK_PASSWORD', { password: passwordInput.value }); output.className = `notice ${result.hibp?.found ? 'danger' : ''}`; output.textContent = result.hibp?.found ? `Seen ${result.hibp.count.toLocaleString()} times in the breach corpus. Change it anywhere you use it.` : result.hibp ? 'No match found in the breach corpus. A clean result does not prove that the password is safe.' : `HIBP is ${result.serviceState.replace('_', ' ')}.`; } catch (error) { output.className = 'notice warning'; output.textContent = error instanceof Error ? error.message : String(error); } });
+document.getElementById('check-password')!.addEventListener('click', async () => { const output = document.getElementById('hibp-result')!; output.hidden = false; output.textContent = 'Checking password…'; try { const result = await send<{ hibp: { found: boolean; count: number } | null; serviceState: string }>('CHECK_PASSWORD', { password: passwordInput.value }); output.className = `notice ${result.hibp?.found ? 'danger' : ''}`; output.textContent = result.hibp?.found ? `Seen ${result.hibp.count.toLocaleString()} times in the breach corpus. Change it anywhere you use it.` : result.hibp ? 'No match found in the breach corpus. A clean result does not prove that the password is safe.' : result.serviceState === 'desktop_privacy_mode' ? 'HIBP is paused while desktop Privacy Mode is active.' : `HIBP is ${result.serviceState.replaceAll('_', ' ')}.`; } catch (error) { output.className = 'notice warning'; output.textContent = error instanceof Error ? error.message : String(error); } });
 document.getElementById('generate')!.addEventListener('click', async () => { const mode = (document.getElementById('generator-mode') as HTMLSelectElement).value; const result = await send<{ value: string }>('GENERATE_PASSWORD', { mode, length: 20, words: 5 }); (document.getElementById('generated-value') as HTMLInputElement).value = result.value; });
 document.getElementById('copy-generated')!.addEventListener('click', async () => { const field = document.getElementById('generated-value') as HTMLInputElement; if (field.value) await navigator.clipboard.writeText(field.value); setText('copy-generated', field.value ? 'Copied' : 'Generate first'); });
 document.getElementById('on-demand')!.addEventListener('click', async () => { await send('RUN_ON_DEMAND'); window.close(); });
@@ -155,6 +204,27 @@ document.getElementById('open-history')!.addEventListener('click', () => chrome.
 (document.getElementById('adblock-ads') as HTMLInputElement).addEventListener('change', (event) => void updateAdblock({ blockAds: (event.target as HTMLInputElement).checked }));
 (document.getElementById('adblock-trackers') as HTMLInputElement).addEventListener('change', (event) => void updateAdblock({ blockTrackers: (event.target as HTMLInputElement).checked }));
 (document.getElementById('adblock-site-toggle') as HTMLInputElement).addEventListener('change', (event) => void updateAdblockSite(!(event.target as HTMLInputElement).checked));
+document.getElementById('open-desktop-app')?.addEventListener('click', async (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  button.disabled = true;
+  try {
+    const res = await send<{ ok: boolean; reason?: string }>('OPEN_DESKTOP_APP');
+    if (!res.ok) {
+      const note = document.getElementById('desktop-note');
+      if (note) {
+        note.hidden = false;
+        note.textContent = res.reason === 'not_installed'
+          ? 'Soterios desktop executable was not found.'
+          : res.reason === 'permission_required'
+            ? 'Grant native messaging permission in Desktop settings first.'
+            : 'Could not open the Soterios desktop app.';
+      }
+    }
+  } finally {
+    button.disabled = false;
+  }
+});
+void loadDesktopStatus();
 void loadAdblock();
 void loadAdblockSite();
 const generatorHeading = document.querySelector('#tools-view .card:nth-child(2) h2');

@@ -1,6 +1,6 @@
 import {
-  DISCLOSURE_VERSION, ProtectionEvent, ProtectionVerdict, RuntimeRequest, SettingsV2, failure,
-  isRuntimeRequest, response
+  DISCLOSURE_VERSION, DisplaySettings, ProtectionEvent, ProtectionVerdict, RuntimeRequest, SettingsV2,
+  ThemeKey, failure, isRuntimeRequest, isThemeKey, response
 } from './contracts';
 import { applyAdTrackerPatch, exceptionHostnameFromUrl, getAdblockSiteState, getAdblockState, normalizeExceptionHostname, reconcileAdblock, setSiteException } from './adblock';
 import { analyzePassword, checkAndRememberReuse, checkHibpPassword, generateCredential } from './credential';
@@ -26,6 +26,14 @@ const NATIVE_HOST = 'com.soterios.credential_safety';
 const DESKTOP_NOTICE_COOLDOWN_MS = 10 * 60 * 1000;
 const DESKTOP_NOTICE_COOLDOWN_KEY = 'desktopNoticeTimesV2';
 const MAX_DESKTOP_NOTICE_ENTRIES = 200;
+const DESKTOP_PRIVACY_MODE_KEY = 'desktopPrivacyModeV2';
+const DESKTOP_PRIVACY_TTL_MS = 45 * 1000;
+
+export interface DesktopStatus {
+  state: 'connected' | 'standalone' | 'disabled' | 'permission_required';
+  privacyMode: boolean;
+  capabilities: string[];
+}
 
 export const CONTENT_SCRIPT_REQUEST_TYPES = new Set([
   'GET_CONTENT_STATE',
@@ -150,7 +158,7 @@ async function makeVerdict(urlValue: string, settings: SettingsV2, includeGoogle
   }
   const heuristicFindings = inspectUrl(urlValue);
   let googleReasons: string[] = [];
-  if (includeGoogle && providerEnabled(settings, 'googleSafeBrowsing')) {
+  if (includeGoogle && providerEnabled(settings, 'googleSafeBrowsing') && !(await refreshDesktopPrivacyMode(settings)).privacyMode) {
     const permitted = await chrome.permissions.contains({ origins: [...PROVIDERS.googleSafeBrowsing.origins] });
     if (permitted) {
       try { googleReasons = (await checkGoogleUrl(urlValue)).map((type) => `GOOGLE_${type}`); }
@@ -219,6 +227,91 @@ export function pruneDesktopNoticeTimes(
 let desktopNoticeQueue: Promise<void> = Promise.resolve();
 const inFlightDesktopNotices = new Set<string>();
 let permissionReconcileQueue: Promise<void> = Promise.resolve();
+let desktopStatusInFlight: Promise<DesktopStatus> | null = null;
+let desktopStatusInFlightGen = -1;
+let desktopStatusGeneration = 0;
+
+async function clearDesktopPrivacyCache(): Promise<void> {
+  desktopStatusGeneration += 1;
+  desktopStatusInFlight = null;
+  desktopStatusInFlightGen = -1;
+  await chrome.storage.session.remove(DESKTOP_PRIVACY_MODE_KEY);
+}
+
+async function sendNativeEnvelope(type: 'HELLO' | 'GET_THEME' | 'OPEN_APP'): Promise<{ ok: boolean; payload?: Record<string, unknown>; error?: { code?: string; message?: string } }> {
+  const result = await chrome.runtime.sendNativeMessage(NATIVE_HOST, {
+    protocol: 2, requestId: randomRequestId('native'), type, payload: {}
+  }) as { ok?: boolean; payload?: Record<string, unknown>; error?: { code?: string; message?: string } } | undefined;
+  return { ok: result?.ok !== false, payload: result?.payload, error: result?.error };
+}
+
+async function refreshDesktopPrivacyMode(
+  settings: SettingsV2,
+  options: { force?: boolean } = {}
+): Promise<DesktopStatus> {
+  if (!settings.desktop.sharingEnabled) {
+    await clearDesktopPrivacyCache();
+    return { state: 'disabled', privacyMode: false, capabilities: [] };
+  }
+  const permitted = await chrome.permissions.contains({ permissions: ['nativeMessaging'] });
+  if (!permitted) {
+    await clearDesktopPrivacyCache();
+    return { state: 'permission_required', privacyMode: false, capabilities: [] };
+  }
+  if (!options.force) {
+    const stored = await chrome.storage.session.get(DESKTOP_PRIVACY_MODE_KEY);
+    const cached = stored[DESKTOP_PRIVACY_MODE_KEY] as { active?: unknown; checkedAt?: unknown; state?: unknown; capabilities?: unknown } | undefined;
+    const now = Date.now();
+    if (cached && typeof cached.checkedAt === 'number' && Number.isFinite(cached.checkedAt)
+      && now - cached.checkedAt < DESKTOP_PRIVACY_TTL_MS && cached.checkedAt <= now + 60_000
+      && (cached.state === 'connected' || cached.state === 'standalone')) {
+      return {
+        state: cached.state,
+        privacyMode: cached.active === true,
+        capabilities: Array.isArray(cached.capabilities) ? cached.capabilities.map(String) : []
+      };
+    }
+  }
+  const gen = desktopStatusGeneration;
+  if (desktopStatusInFlight && desktopStatusInFlightGen === gen) return desktopStatusInFlight;
+  const current = (async (): Promise<DesktopStatus> => {
+    try {
+      const res = await sendNativeEnvelope('HELLO');
+      if (res.ok && res.payload?.desktopRunning === true) {
+        const privacyMode = res.payload.privacyMode === true;
+        const capabilities = Array.isArray(res.payload.capabilities) ? res.payload.capabilities.map(String) : [];
+        if (desktopStatusGeneration === gen) {
+          await chrome.storage.session.set({
+            [DESKTOP_PRIVACY_MODE_KEY]: { active: privacyMode, state: 'connected', capabilities, checkedAt: Date.now() }
+          });
+        }
+        return { state: 'connected', privacyMode, capabilities };
+      }
+    } catch (_) {}
+    if (desktopStatusGeneration === gen) {
+      await chrome.storage.session.set({
+        [DESKTOP_PRIVACY_MODE_KEY]: { active: false, state: 'standalone', capabilities: [], checkedAt: Date.now() }
+      });
+    }
+    return { state: 'standalone', privacyMode: false, capabilities: [] };
+  })();
+  const tracked = current.finally(() => {
+    if (desktopStatusInFlight === tracked) {
+      desktopStatusInFlight = null;
+      desktopStatusInFlightGen = -1;
+    }
+  });
+  desktopStatusInFlight = tracked;
+  desktopStatusInFlightGen = gen;
+  return tracked;
+}
+
+async function broadcastThemeChanged(display: DisplaySettings): Promise<void> {
+  const tabs = await chrome.tabs.query({});
+  await Promise.allSettled(tabs.filter((tab) => tab.id).map((tab) => (
+    chrome.tabs.sendMessage(tab.id!, { protocol: 2, requestId: randomRequestId('theme'), type: 'THEME_CHANGED', payload: display })
+  )));
+}
 
 function withDesktopNoticeQueue<T>(task: () => Promise<T>): Promise<T> {
   const run = desktopNoticeQueue.then(task, task);
@@ -295,6 +388,7 @@ async function updateSettingsFromPayload(payload: unknown): Promise<SettingsV2> 
   // Persist the network gate before cancelling/removing permissions so alarms
   // and restarted workers observe the disabled state immediately.
   await setSettings(next);
+  if (!next.desktop.sharingEnabled) await clearDesktopPrivacyCache();
   // Keep ad/tracker runtime state (static rulesets + site exceptions)
   // consistent with the new settings through the single reconciler.
   await reconcileAdblock(next);
@@ -358,7 +452,12 @@ async function handleRequest(request: RuntimeRequest, sender: chrome.runtime.Mes
       next.onboarding.disclosureVersion = DISCLOSURE_VERSION;
       next.onboarding.reuseResetNoticePending = false;
       await setSettings(next);
-      if (providerEnabled(next, 'feed')) void scheduledFeedUpdate(next);
+      if (providerEnabled(next, 'feed')) {
+        void (async () => {
+          if ((await refreshDesktopPrivacyMode(next)).privacyMode) return;
+          await scheduledFeedUpdate(next);
+        })();
+      }
       return { settings: next, providers: await providerDescriptors(next) };
     }
     case 'REQUEST_CONTINUOUS_ACCESS': {
@@ -396,6 +495,7 @@ async function handleRequest(request: RuntimeRequest, sender: chrome.runtime.Mes
       if (!password || password.length > 1024) throw new Error('Enter a password of 1–1024 characters.');
       const strength = analyzePassword(password);
       if (!providerEnabled(settings, 'hibp')) return { strength, hibp: null, serviceState: 'suspended' };
+      if ((await refreshDesktopPrivacyMode(settings)).privacyMode) return { strength, hibp: null, serviceState: 'desktop_privacy_mode' };
       const permitted = await chrome.permissions.contains({ origins: [...PROVIDERS.hibp.origins] });
       if (!permitted) return { strength, hibp: null, serviceState: 'permission_required' };
       const controller = beginProviderRequest('hibp');
@@ -504,7 +604,40 @@ async function handleRequest(request: RuntimeRequest, sender: chrome.runtime.Mes
       const bypassValue = bypass[bypassKey] as { expiresAt?: string } | undefined;
       const bypassed = Boolean(bypassValue?.expiresAt && Date.parse(bypassValue.expiresAt) > Date.now());
       if (bypassValue && !bypassed) await chrome.storage.session.remove(bypassKey);
-      return { enabled: settings.credentialProtection, paused: sitePauseState(settings, domain) === 'paused', bypassed, onboardingConfirmed: Boolean(settings.onboarding.confirmedAt) };
+      return { enabled: settings.credentialProtection, paused: sitePauseState(settings, domain) === 'paused', bypassed, onboardingConfirmed: Boolean(settings.onboarding.confirmedAt), theme: (await getDisplaySettings()).theme };
+    }
+    case 'GET_DESKTOP_STATUS':
+      return refreshDesktopPrivacyMode(settings, { force: true });
+    case 'SYNC_DESKTOP_THEME': {
+      if (!settings.desktop.sharingEnabled) return { ok: false, reason: 'disabled' };
+      if (!await chrome.permissions.contains({ permissions: ['nativeMessaging'] })) return { ok: false, reason: 'permission_required' };
+      try {
+        const res = await sendNativeEnvelope('GET_THEME');
+        if (!res.ok) return { ok: false, reason: 'desktop_closed' };
+        const theme = res.payload?.theme;
+        if (!isThemeKey(theme)) return { ok: false, reason: 'invalid_theme' };
+        const currentDisplay = await getDisplaySettings();
+        const nextDisplay: DisplaySettings = { ...currentDisplay, theme: theme as ThemeKey };
+        await chrome.storage.sync.set({ [DISPLAY_KEY]: nextDisplay });
+        await broadcastThemeChanged(nextDisplay);
+        return { ok: true, theme };
+      } catch (_) {
+        return { ok: false, reason: 'desktop_closed' };
+      }
+    }
+    case 'OPEN_DESKTOP_APP': {
+      if (!settings.desktop.sharingEnabled) return { ok: false, reason: 'disabled' };
+      if (!await chrome.permissions.contains({ permissions: ['nativeMessaging'] })) return { ok: false, reason: 'permission_required' };
+      try {
+        const res = await sendNativeEnvelope('OPEN_APP');
+        if (!res.ok) {
+          const code = res.error?.code;
+          return { ok: false, reason: code === 'DESKTOP_NOT_INSTALLED' ? 'not_installed' : 'unavailable' };
+        }
+        return { ok: true, opened: true };
+      } catch (_) {
+        return { ok: false, reason: 'unavailable' };
+      }
     }
     case 'PAUSE_SITE': {
       const location = await senderUrl(sender);
@@ -571,7 +704,11 @@ chrome.runtime.onInstalled.addListener((details) => {
 chrome.alarms.onAlarm.addListener((alarm) => {
   void (async () => {
     await ready;
-    if (alarm.name === FEED_ALARM) await scheduledFeedUpdate(await getSettings());
+    if (alarm.name === FEED_ALARM) {
+      const settings = await getSettings();
+      if ((await refreshDesktopPrivacyMode(settings)).privacyMode) return;
+      await scheduledFeedUpdate(settings);
+    }
     if (alarm.name === RETENTION_ALARM) await getHistory();
   })();
 });
@@ -601,9 +738,12 @@ chrome.permissions.onRemoved.addListener((permissions) => {
     }
     if (touchesNative) {
       const hasNative = await chrome.permissions.contains({ permissions: ['nativeMessaging'] });
-      if (!hasNative && settings.desktop.sharingEnabled) {
-        settings.desktop.sharingEnabled = false;
-        changed = true;
+      if (!hasNative) {
+        await clearDesktopPrivacyCache();
+        if (settings.desktop.sharingEnabled) {
+          settings.desktop.sharingEnabled = false;
+          changed = true;
+        }
       }
     }
     for (const id of touchedProviders) {
@@ -638,7 +778,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'sync' && changes[DISPLAY_KEY]) {
-    void chrome.tabs.query({}).then((tabs) => Promise.allSettled(tabs.filter((tab) => tab.id).map((tab) => chrome.tabs.sendMessage(tab.id!, { protocol: 2, requestId: randomRequestId('theme'), type: 'THEME_CHANGED', payload: changes[DISPLAY_KEY].newValue }))));
+    void broadcastThemeChanged(changes[DISPLAY_KEY].newValue as DisplaySettings);
   }
   if (area === 'local' && changes[SETTINGS_KEY]) {
     const nextSettings = changes[SETTINGS_KEY].newValue as SettingsV2 | undefined;

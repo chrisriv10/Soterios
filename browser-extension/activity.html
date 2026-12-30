@@ -15,8 +15,9 @@
   <main class="activity-page">
     <div class="row wrap">
       <div><h1>Protection activity</h1><p class="subtle">Findings are stored locally for up to 30 days. Incognito activity is excluded.</p></div>
-      <div class="actions"><button id="export-history" class="button">Export JSON</button><button id="clear-history" class="button danger">Delete history</button></div>
+      <div class="actions"><button id="open-desktop-app" class="button">Open Soterios</button><button id="export-history" class="button">Export JSON</button><button id="clear-history" class="button danger">Delete history</button></div>
     </div>
+    <div id="activity-status" class="notice" aria-live="polite" hidden></div>
     <section id="history-list" class="card" aria-live="polite"><div class="empty">Loading…</div></section>
   </main>
   <script src="activity.js"></script>

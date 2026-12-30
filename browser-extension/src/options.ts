@@ -245,6 +245,31 @@ document.getElementById('desktop-sharing')!.addEventListener('change', (event) =
     }
   })();
 });
+document.getElementById('sync-desktop-theme')?.addEventListener('click', async (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  button.disabled = true;
+  try {
+    const res = await send<{ ok: boolean; theme?: ThemeKey; reason?: string }>('SYNC_DESKTOP_THEME');
+    if (res.ok && res.theme) {
+      currentTheme = res.theme;
+      applyTheme(currentTheme);
+      renderThemes();
+      setText('desktop-message', `Matched desktop theme (${res.theme}).`);
+    } else if (res.reason === 'disabled') {
+      setText('desktop-message', 'Enable desktop sharing above to match the Soterios desktop theme.');
+    } else if (res.reason === 'permission_required') {
+      setText('desktop-message', 'Native messaging permission is required to read the desktop theme.');
+    } else if (res.reason === 'invalid_theme') {
+      setText('desktop-message', 'The desktop app reported an unrecognized theme.');
+    } else {
+      setText('desktop-message', 'Soterios desktop is closed — keeping your current extension theme.');
+    }
+  } catch (error) {
+    showProviderMessage(error instanceof Error ? error.message : String(error), true);
+  } finally {
+    button.disabled = false;
+  }
+});
 document.getElementById('export-history')!.addEventListener('click', async () => downloadJson('soterios-findings.json', await send('EXPORT_HISTORY')));
 document.getElementById('clear-history')!.addEventListener('click', async () => { if (confirm('Delete all local Soterios finding history?')) { await send('CLEAR_HISTORY'); showProviderMessage('Local finding history deleted.'); } });
 void refresh();
