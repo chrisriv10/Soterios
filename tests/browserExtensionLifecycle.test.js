@@ -10,6 +10,7 @@ const RUNTIME_ID = 'abcdefghijklmnopabcdefghijklmnop';
 const EXT_ORIGIN = `chrome-extension://${RUNTIME_ID}`;
 const DIST_TEST = path.join(__dirname, '..', 'browser-extension', 'dist', 'test');
 const OPTIONS_DIST_PATH = path.join(__dirname, '..', 'browser-extension', 'dist', 'chromium', 'options.js');
+const CONTENT_DIST_PATH = path.join(__dirname, '..', 'browser-extension', 'dist', 'chromium', 'content.js');
 const BACKGROUND_PATH = path.join(DIST_TEST, 'background.js');
 const SETTINGS_PATH = path.join(DIST_TEST, 'settings.js');
 
@@ -81,6 +82,7 @@ function createHarness(initial = {}) {
   const origins = new Set(initial.origins || []);
   const nativeMessages = [];
   const registeredScripts = new Set();
+  const sentTabMessages = [];
   const listeners = {
     onMessage: [],
     onInstalled: [],
@@ -132,9 +134,9 @@ function createHarness(initial = {}) {
       executeScript: async () => [],
     },
     tabs: {
-      query: async () => [],
+      query: async () => [{ id: 10 }, { id: 11 }],
       create: async () => ({}),
-      sendMessage: async () => ({}),
+      sendMessage: async (tabId, message) => { sentTabMessages.push({ tabId, message }); return {}; },
       onUpdated: { addListener: (fn) => listeners.onTabsUpdated.push(fn) },
       onRemoved: { addListener: (fn) => listeners.onTabsRemoved.push(fn) },
     },
@@ -168,7 +170,7 @@ function createHarness(initial = {}) {
   }
 
   return {
-    local, sync, session, permissions, origins, nativeMessages, registeredScripts,
+    local, sync, session, permissions, origins, nativeMessages, registeredScripts, sentTabMessages,
     listeners, chromeMock, loadBackground, sendRuntime,
   };
 }
@@ -224,6 +226,9 @@ describe('browser extension sender privilege boundary', () => {
       'GET_ADBLOCK_SITE_EXCEPTIONS',
       'SET_ADBLOCK_SITE_EXCEPTION',
       'REPORT_FINDING',
+      'GET_DESKTOP_STATUS',
+      'SYNC_DESKTOP_THEME',
+      'OPEN_DESKTOP_APP',
     ];
     for (const type of restricted) {
       const res = await h.sendRuntime(type, { hostname: 'example.com', disabled: true, key: 'abc' }, contentSender);
@@ -609,5 +614,271 @@ describe('MV3 service-worker lifecycle', () => {
 
     assert.equal(h.local.backing.settingsV2.onlineServices.hibp, false);
     assert.equal(h.local.backing.settingsV2.onlineServices.feed, false);
+  });
+});
+
+describe('desktop companion bridge and themed content overlay', () => {
+  const extSender = {
+    id: RUNTIME_ID,
+    url: `${EXT_ORIGIN}/popup.html`,
+    origin: EXT_ORIGIN,
+  };
+
+  function enabledSettings(overrides = {}) {
+    return {
+      version: 2,
+      onboarding: { disclosureVersion: 3, confirmedAt: '2026-01-01T00:00:00.000Z', reuseResetNoticePending: false },
+      continuousAccess: true,
+      credentialProtection: true,
+      adTrackerProtection: { enabled: false, blockAds: true, blockTrackers: true, disabledSites: {} },
+      onlineServices: { enabled: true, hibp: true, feed: true, googleSafeBrowsing: true },
+      history: { enabled: true, retentionDays: 30 },
+      desktop: { sharingEnabled: true },
+      sites: {},
+      ...overrides,
+    };
+  }
+
+  it('handles GET_DESKTOP_STATUS via HELLO across disabled, permission_required, standalone, and connected states', async () => {
+    const h = createHarness({
+      permissions: [],
+      local: { settingsV2: enabledSettings({ desktop: { sharingEnabled: false } }) },
+    });
+    h.loadBackground();
+    await flush();
+
+    // Disabled -> never touches nativeMessaging.
+    const disabled = await h.sendRuntime('GET_DESKTOP_STATUS', {}, extSender);
+    assert.deepEqual(disabled.payload, { state: 'disabled', privacyMode: false, capabilities: [] });
+    assert.equal(h.nativeMessages.length, 0);
+
+    // Enabled without permission -> permission_required, never sends.
+    h.local.backing.settingsV2.desktop.sharingEnabled = true;
+    const noPerm = await h.sendRuntime('GET_DESKTOP_STATUS', {}, extSender);
+    assert.deepEqual(noPerm.payload, { state: 'permission_required', privacyMode: false, capabilities: [] });
+    assert.equal(h.nativeMessages.length, 0);
+
+    // Enabled + permitted, desktop closed -> standalone via HELLO (never OPEN_APP).
+    h.permissions.add('nativeMessaging');
+    h.chromeMock.runtime.sendNativeMessage = async (host, message) => {
+      h.nativeMessages.push({ host, message });
+      return { ok: false, error: { code: 'DESKTOP_NOT_RUNNING', message: 'closed' } };
+    };
+    const standalone = await h.sendRuntime('GET_DESKTOP_STATUS', {}, extSender);
+    assert.deepEqual(standalone.payload, { state: 'standalone', privacyMode: false, capabilities: [] });
+    assert.equal(h.nativeMessages[0].message.type, 'HELLO');
+
+    // Explicit GET_DESKTOP_STATUS bypasses TTL and picks up live connected + privacyMode.
+    h.chromeMock.runtime.sendNativeMessage = async (host, message) => {
+      h.nativeMessages.push({ host, message });
+      return { ok: true, payload: { desktopRunning: true, privacyMode: true, capabilities: ['finding-summaries', 'theme', 'open-app', 'privacy-mode'] } };
+    };
+    const connected = await h.sendRuntime('GET_DESKTOP_STATUS', {}, extSender);
+    assert.equal(connected.payload.state, 'connected');
+    assert.equal(connected.payload.privacyMode, true);
+    assert.ok(connected.payload.capabilities.includes('privacy-mode'));
+    assert.equal(h.nativeMessages.length, 2);
+    assert.equal(h.nativeMessages[1].message.type, 'HELLO');
+  });
+
+  it('caches desktop Privacy Mode with TTL, deduplicates in-flight HELLO, and pauses optional online lookups', async () => {
+    let resolveHello;
+    let helloCount = 0;
+    const h = createHarness({
+      permissions: ['nativeMessaging'],
+      origins: ['https://api.pwnedpasswords.com/*', 'https://chrisriv10.github.io/*', 'https://safebrowsing.googleapis.com/*'],
+      local: { settingsV2: enabledSettings() },
+    });
+    h.chromeMock.runtime.sendNativeMessage = (host, message) => {
+      helloCount += 1;
+      h.nativeMessages.push({ host, message });
+      return new Promise((resolve) => { resolveHello = resolve; });
+    };
+    const origFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = async () => { fetchCalls += 1; throw new Error('must not fetch'); };
+    try {
+      h.loadBackground();
+      await flush();
+
+      // Overlapping CHECK_PASSWORD and CHECK_SITE share a single in-flight HELLO.
+      const p1 = h.sendRuntime('CHECK_PASSWORD', { password: 'correct-horse-battery' }, extSender);
+      const p2 = h.sendRuntime('CHECK_SITE', {}, {
+        id: RUNTIME_ID, url: 'https://example.com/', origin: 'https://example.com',
+        tab: { id: 10, url: 'https://example.com/', incognito: false },
+      });
+      await flush();
+      assert.equal(helloCount, 1);
+      resolveHello({ ok: true, payload: { desktopRunning: true, privacyMode: true, capabilities: ['privacy-mode'] } });
+      const [pwRes, siteRes] = await Promise.all([p1, p2]);
+      assert.equal(pwRes.payload.serviceState, 'desktop_privacy_mode');
+      assert.equal(pwRes.payload.hibp, null);
+      assert.equal(siteRes.ok, true);
+      assert.equal(fetchCalls, 0);
+
+      // FEED_ALARM reuses cached desktop Privacy Mode without sending another HELLO or fetching.
+      h.listeners.onAlarm[0]({ name: 'soterios-feed-update-v2' });
+      await flush();
+      assert.equal(helloCount, 1);
+      assert.equal(fetchCalls, 0);
+
+      // Disabling desktop.sharingEnabled clears the cached Privacy Mode entry immediately.
+      await h.sendRuntime('UPDATE_SETTINGS', { desktop: { sharingEnabled: false } }, extSender);
+      assert.equal('desktopPrivacyModeV2' in h.session.backing, false);
+
+      // Re-enable and revoke nativeMessaging -> clears cache immediately too.
+      h.local.backing.settingsV2.desktop.sharingEnabled = true;
+      h.session.backing.desktopPrivacyModeV2 = { active: true, state: 'connected', capabilities: [], checkedAt: Date.now() };
+      h.permissions.delete('nativeMessaging');
+      h.listeners.onPermissionsRemoved[0]({ permissions: ['nativeMessaging'] });
+      await flush();
+      assert.equal('desktopPrivacyModeV2' in h.session.backing, false);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('syncs desktop theme via GET_THEME, broadcasts THEME_CHANGED, and handles invalid/offline states', async () => {
+    const h = createHarness({
+      permissions: ['nativeMessaging'],
+      local: { settingsV2: enabledSettings() },
+      sync: { displaySettingsV2: { theme: 'dark', compactPopup: true } },
+    });
+    h.chromeMock.runtime.sendNativeMessage = async () => ({ ok: true, payload: { theme: 'sand' } });
+    h.loadBackground();
+    await flush();
+
+    const okRes = await h.sendRuntime('SYNC_DESKTOP_THEME', {}, extSender);
+    assert.deepEqual(okRes.payload, { ok: true, theme: 'sand' });
+    assert.deepEqual(h.sync.backing.displaySettingsV2, { theme: 'sand', compactPopup: true });
+    assert.equal(h.sentTabMessages.length, 2);
+    assert.equal(h.sentTabMessages[0].message.type, 'THEME_CHANGED');
+    assert.deepEqual(h.sentTabMessages[0].message.payload, { theme: 'sand', compactPopup: true });
+
+    h.chromeMock.runtime.sendNativeMessage = async () => ({ ok: true, payload: { theme: 'not-a-theme' } });
+    const badRes = await h.sendRuntime('SYNC_DESKTOP_THEME', {}, extSender);
+    assert.deepEqual(badRes.payload, { ok: false, reason: 'invalid_theme' });
+
+    h.chromeMock.runtime.sendNativeMessage = async () => ({ ok: false, error: { code: 'DESKTOP_NOT_RUNNING' } });
+    const offlineRes = await h.sendRuntime('SYNC_DESKTOP_THEME', {}, extSender);
+    assert.deepEqual(offlineRes.payload, { ok: false, reason: 'desktop_closed' });
+  });
+
+  it('gates OPEN_DESKTOP_APP on sharingEnabled and nativeMessaging before invoking native messaging', async () => {
+    const h = createHarness({
+      permissions: [],
+      local: { settingsV2: enabledSettings({ desktop: { sharingEnabled: false } }) },
+    });
+    h.loadBackground();
+    await flush();
+
+    assert.deepEqual((await h.sendRuntime('OPEN_DESKTOP_APP', {}, extSender)).payload, { ok: false, reason: 'disabled' });
+    assert.equal(h.nativeMessages.length, 0);
+
+    h.local.backing.settingsV2.desktop.sharingEnabled = true;
+    assert.deepEqual((await h.sendRuntime('OPEN_DESKTOP_APP', {}, extSender)).payload, { ok: false, reason: 'permission_required' });
+    assert.equal(h.nativeMessages.length, 0);
+
+    h.permissions.add('nativeMessaging');
+    h.chromeMock.runtime.sendNativeMessage = async (host, message) => {
+      h.nativeMessages.push({ host, message });
+      return { ok: true, payload: { opened: true } };
+    };
+    assert.deepEqual((await h.sendRuntime('OPEN_DESKTOP_APP', {}, extSender)).payload, { ok: true, opened: true });
+    assert.equal(h.nativeMessages[0].message.type, 'OPEN_APP');
+
+    h.chromeMock.runtime.sendNativeMessage = async () => ({ ok: false, error: { code: 'DESKTOP_NOT_INSTALLED' } });
+    assert.deepEqual((await h.sendRuntime('OPEN_DESKTOP_APP', {}, extSender)).payload, { ok: false, reason: 'not_installed' });
+  });
+
+  it('applies light/dark/system surfaces in content.ts on initial state and THEME_CHANGED', async () => {
+    const contentBundle = fs.readFileSync(CONTENT_DIST_PATH, 'utf8');
+    let prefersLight = false;
+    let mediaChangeListener = null;
+    const messageListeners = [];
+    const hostAttrs = {};
+    const fakeEl = () => ({
+      id: '',
+      className: '',
+      type: '',
+      textContent: '',
+      style: { cssText: '' },
+      children: [],
+      append(...nodes) { this.children.push(...nodes); },
+      appendChild(node) { this.children.push(node); },
+      setAttribute(name, value) { hostAttrs[name] = value; },
+      remove() {},
+      addEventListener() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+      attachShadow() {
+        return {
+          appendChild() {},
+          querySelector() { return null; },
+          querySelectorAll() { return []; },
+        };
+      },
+    });
+    const hostEl = fakeEl();
+    const sandbox = {
+      location: { href: 'https://example.com/' },
+      history: { length: 1, back() {} },
+      innerWidth: 1280,
+      innerHeight: 800,
+      crypto: require('node:crypto').webcrypto,
+      AbortController,
+      MutationObserver: class { observe() {} disconnect() {} },
+      Element: class {},
+      HTMLInputElement: class {},
+      HTMLFormElement: class {},
+      addEventListener() {},
+      setInterval: () => 1,
+      clearInterval() {},
+      matchMedia: () => ({
+        get matches() { return prefersLight; },
+        addEventListener(_type, fn) { mediaChangeListener = fn; },
+      }),
+      document: {
+        hidden: false,
+        documentElement: { appendChild() {} },
+        body: { appendChild() {} },
+        createElement: (tag) => (tag === 'div' ? hostEl : fakeEl()),
+        querySelectorAll: () => [],
+        addEventListener() {},
+      },
+      chrome: {
+        runtime: {
+          getURL: (p) => `${EXT_ORIGIN}/${p}`,
+          onMessage: { addListener: (fn) => messageListeners.push(fn) },
+          sendMessage: async (req) => {
+            if (req.type === 'GET_CONTENT_STATE') {
+              return { ok: true, payload: { enabled: true, paused: false, bypassed: false, theme: 'sand' } };
+            }
+            return { ok: true, payload: { verdict: { verdict: 'clear', source: 'local', reasons: [] }, paused: false } };
+          },
+        },
+      },
+    };
+    sandbox.window = sandbox;
+    vm.runInNewContext(contentBundle, sandbox, { filename: 'content.js' });
+    await flush();
+    assert.equal(hostAttrs['data-surface'], 'light');
+
+    messageListeners[0]({ type: 'THEME_CHANGED', payload: { theme: 'dark' } });
+    assert.equal(hostAttrs['data-surface'], 'dark');
+
+    messageListeners[0]({ type: 'THEME_CHANGED', payload: { theme: 'mint' } });
+    assert.equal(hostAttrs['data-surface'], 'light');
+
+    messageListeners[0]({ type: 'THEME_CHANGED', payload: { theme: 'cyber' } });
+    assert.equal(hostAttrs['data-surface'], 'dark');
+
+    prefersLight = true;
+    messageListeners[0]({ type: 'THEME_CHANGED', payload: { theme: 'system' } });
+    assert.equal(hostAttrs['data-surface'], 'light');
+
+    prefersLight = false;
+    mediaChangeListener();
+    assert.equal(hostAttrs['data-surface'], 'dark');
   });
 });

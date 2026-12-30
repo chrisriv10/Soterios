@@ -11,6 +11,54 @@ function statusPresentation(verdict: ProtectionVerdict | null, confirmed: boolea
   if (verdict.verdict === 'warning') return { label: 'Review advised', mark: '!', className: 'warning' };
   return { label: 'No known indicators found', mark: '✓', className: 'clear' };
 }
+type DesktopStatus = { state: 'connected' | 'standalone' | 'disabled' | 'permission_required'; privacyMode: boolean; capabilities: string[] };
+
+function renderDesktopStatus(status: DesktopStatus): void {
+  const pill = document.getElementById('desktop-status')!;
+  const note = document.getElementById('desktop-note');
+  const openBtn = document.getElementById('open-desktop-app') as HTMLButtonElement | null;
+  const settingsLink = document.getElementById('desktop-settings-link') as HTMLAnchorElement | null;
+  if (status.state === 'connected') {
+    pill.textContent = 'Connected to Soterios';
+    pill.className = 'status healthy';
+    if (note) {
+      note.hidden = !status.privacyMode;
+      note.textContent = status.privacyMode ? 'Desktop Privacy Mode is active — optional online lookups are paused.' : '';
+    }
+    if (openBtn) { openBtn.hidden = false; openBtn.disabled = false; }
+    if (settingsLink) settingsLink.hidden = true;
+  } else if (status.state === 'standalone') {
+    pill.textContent = 'Standalone';
+    pill.className = 'status unknown';
+    if (note) {
+      note.hidden = false;
+      note.textContent = 'Desktop closed — local checks and static blocking stay active.';
+    }
+    if (openBtn) { openBtn.hidden = false; openBtn.disabled = false; }
+    if (settingsLink) settingsLink.hidden = true;
+  } else if (status.state === 'permission_required') {
+    pill.textContent = 'Permission needed';
+    pill.className = 'status warning';
+    if (note) { note.hidden = true; note.textContent = ''; }
+    if (openBtn) openBtn.hidden = true;
+    if (settingsLink) settingsLink.hidden = false;
+  } else {
+    pill.textContent = 'Desktop link disabled';
+    pill.className = 'status unknown';
+    if (note) { note.hidden = true; note.textContent = ''; }
+    if (openBtn) openBtn.hidden = true;
+    if (settingsLink) settingsLink.hidden = false;
+  }
+}
+
+async function loadDesktopStatus(): Promise<void> {
+  try {
+    renderDesktopStatus(await send<DesktopStatus>('GET_DESKTOP_STATUS'));
+  } catch (_) {
+    renderDesktopStatus({ state: 'standalone', privacyMode: false, capabilities: [] });
+  }
+}
+
 function renderState(state: PopupState): void {
   applyTheme(state.display.theme); setText('current-domain', state.domain || 'This browser page');
   const presentation = statusPresentation(state.verdict, Boolean(state.settings.onboarding.confirmedAt));
@@ -19,7 +67,8 @@ function renderState(state: PopupState): void {
   const reasons = state.verdict?.reasons || [];
   setText('site-reasons', reasons.length ? reasons.map(reasonLabel).join(' · ') : 'No known risks were found by the currently available protection signals. This is not a guarantee that a site is safe.');
   const feed = document.getElementById('feed-status')!; feed.textContent = state.feed.stale ? 'Stale' : `v${state.feed.version} · ${formatContact(state.feed.generatedAt)}`; feed.className = `status ${state.feed.stale ? 'degraded' : 'healthy'}`;
-  const desktop = document.getElementById('desktop-status')!; desktop.textContent = state.desktop === 'configured' ? 'Configured' : state.desktop === 'permission_required' ? 'Permission needed' : 'Not enabled'; desktop.className = `status ${state.desktop === 'configured' ? 'healthy' : 'unknown'}`;
+  if (state.desktop === 'not_enabled') renderDesktopStatus({ state: 'disabled', privacyMode: false, capabilities: [] });
+  else if (state.desktop === 'permission_required') renderDesktopStatus({ state: 'permission_required', privacyMode: false, capabilities: [] });
   const paused = reasons.includes('SITE_PAUSED'); (document.getElementById('resume-site') as HTMLButtonElement).hidden = !paused; (document.getElementById('pause-hour') as HTMLButtonElement).hidden = paused; (document.getElementById('pause-site') as HTMLButtonElement).hidden = paused;
 }
 async function loadState(): Promise<void> { try { renderState(await send<PopupState>('GET_STATE')); } catch (error) { setText('site-status', 'Unavailable'); setText('site-reasons', error instanceof Error ? error.message : String(error)); } }
@@ -155,6 +204,27 @@ document.getElementById('open-history')!.addEventListener('click', () => chrome.
 (document.getElementById('adblock-ads') as HTMLInputElement).addEventListener('change', (event) => void updateAdblock({ blockAds: (event.target as HTMLInputElement).checked }));
 (document.getElementById('adblock-trackers') as HTMLInputElement).addEventListener('change', (event) => void updateAdblock({ blockTrackers: (event.target as HTMLInputElement).checked }));
 (document.getElementById('adblock-site-toggle') as HTMLInputElement).addEventListener('change', (event) => void updateAdblockSite(!(event.target as HTMLInputElement).checked));
+document.getElementById('open-desktop-app')?.addEventListener('click', async (event) => {
+  const button = event.currentTarget as HTMLButtonElement;
+  button.disabled = true;
+  try {
+    const res = await send<{ ok: boolean; reason?: string }>('OPEN_DESKTOP_APP');
+    if (!res.ok) {
+      const note = document.getElementById('desktop-note');
+      if (note) {
+        note.hidden = false;
+        note.textContent = res.reason === 'not_installed'
+          ? 'Soterios desktop executable was not found.'
+          : res.reason === 'permission_required'
+            ? 'Grant native messaging permission in Desktop settings first.'
+            : 'Could not open the Soterios desktop app.';
+      }
+    }
+  } finally {
+    button.disabled = false;
+  }
+});
+void loadDesktopStatus();
 void loadAdblock();
 void loadAdblockSite();
 const generatorHeading = document.querySelector('#tools-view .card:nth-child(2) h2');

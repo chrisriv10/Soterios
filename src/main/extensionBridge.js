@@ -2,8 +2,10 @@ const net = require('net');
 const { createFrameDecoder, encodeFrame, getPipeName, normalizeEnvelope } = require('../native-host/protocol');
 
 class ExtensionBridge {
-  constructor({ db, eventBus, getTheme, openApp, log }) {
-    this.db = db; this.eventBus = eventBus; this.getTheme = getTheme; this.openApp = openApp; this.log = log || (() => {});
+  constructor({ db, eventBus, getTheme, getPrivacyMode, openApp, log }) {
+    this.db = db; this.eventBus = eventBus; this.getTheme = getTheme;
+    this.getPrivacyMode = typeof getPrivacyMode === 'function' ? getPrivacyMode : () => false;
+    this.openApp = openApp; this.log = log || (() => {});
     this.server = null; this.connections = new Set(); this.lastConnectedAt = null;
   }
 
@@ -31,8 +33,8 @@ class ExtensionBridge {
     if (!normalized.ok) { this.reply(socket, message?.requestId || 'invalid_request', false, null, normalized.error, 'The desktop bridge rejected this message.'); return; }
     const { requestId, type, payload } = normalized.envelope;
     try {
-      if (type === 'HELLO') return this.reply(socket, requestId, true, { protocol: 2, capabilities: ['finding-summaries', 'theme', 'open-app'], desktopRunning: true });
-      if (type === 'PING') return this.reply(socket, requestId, true, { pong: true, desktopRunning: true });
+      if (type === 'HELLO') return this.reply(socket, requestId, true, { protocol: 2, capabilities: ['finding-summaries', 'theme', 'open-app', 'privacy-mode'], desktopRunning: true, privacyMode: Boolean(this.getPrivacyMode()) });
+      if (type === 'PING') return this.reply(socket, requestId, true, { pong: true, desktopRunning: true, privacyMode: Boolean(this.getPrivacyMode()) });
       if (type === 'GET_THEME') return this.reply(socket, requestId, true, { theme: this.getTheme() });
       if (type === 'OPEN_APP') { this.openApp(); return this.reply(socket, requestId, true, { opened: true }); }
       if (type === 'REPORT_FINDING') {

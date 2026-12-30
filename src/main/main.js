@@ -996,6 +996,7 @@ app.whenReady().then(async () => {
     db,
     eventBus,
     getTheme: () => db.getSetting('ui.theme', 'system'),
+    getPrivacyMode: () => Boolean(featureFlags.getFlag(db, 'privacyMode', false)),
     openApp: () => {
       if (mainWindow && !mainWindow.isDestroyed()) {
         if (mainWindow.isMinimized()) mainWindow.restore();
