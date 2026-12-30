@@ -2,7 +2,12 @@ import {
   DISCLOSURE_VERSION, DisplaySettings, ProtectionEvent, ProtectionVerdict, RuntimeRequest, SettingsV2,
   ThemeKey, failure, isRuntimeRequest, isThemeKey, response
 } from './contracts';
-import { applyAdTrackerPatch, exceptionHostnameFromUrl, getAdblockSiteState, getAdblockState, normalizeExceptionHostname, reconcileAdblock, setSiteException } from './adblock';
+import {
+  MAX_CUSTOM_BLOCKED_DOMAINS, MAX_TEMP_PAUSES, TEMP_PAUSE_DURATIONS_MS, TempPauseDuration, TempPauseMap,
+  applyAdTrackerPatch, applyFilteringControlsPatch, exceptionHostnameFromUrl, getAdblockSiteState,
+  getAdblockState, normalizeExceptionHostname, pruneTempPauses, reconcileAdblock,
+  setCustomBlockedDomain, setSiteException
+} from './adblock';
 import { analyzePassword, checkAndRememberReuse, checkHibpPassword, generateCredential } from './credential';
 import { registrableDomain } from './domains';
 import { checkFeed, feedStatus } from './feed';
@@ -22,6 +27,8 @@ const CONTENT_SCRIPT_ID = 'soterios-protection-v2';
 const CONTENT_ORIGINS = ['http://*/*', 'https://*/*'];
 const FEED_ALARM = 'soterios-feed-update-v2';
 const RETENTION_ALARM = 'soterios-history-retention-v2';
+const TEMP_PAUSE_ALARM = 'soterios-temp-pause-expiry-v2';
+const TEMP_PAUSES_KEY = 'tempAdblockPausesV2';
 const NATIVE_HOST = 'com.soterios.credential_safety';
 const DESKTOP_NOTICE_COOLDOWN_MS = 10 * 60 * 1000;
 const DESKTOP_NOTICE_COOLDOWN_KEY = 'desktopNoticeTimesV2';
@@ -46,19 +53,106 @@ export const CONTENT_SCRIPT_REQUEST_TYPES = new Set([
 
 let ready = initialize();
 
+const TEMP_PAUSE_RETRY_MS = 60 * 1000;
+
+let mutationQueue: Promise<void> = Promise.resolve();
+let lastStaticQuotaError = false;
+let lastDynamicReconcileFailed = false;
+
+function withMutationLock<T>(fn: () => Promise<T>): Promise<T> {
+  const next = mutationQueue.then(fn, fn);
+  mutationQueue = next.then(() => undefined, () => undefined);
+  return next;
+}
+
+async function readRawTempPauses(): Promise<unknown> {
+  const stored = await chrome.storage.session.get(TEMP_PAUSES_KEY);
+  return stored[TEMP_PAUSES_KEY];
+}
+
+async function writeTempPauses(entries: TempPauseMap): Promise<void> {
+  if (Object.keys(entries).length === 0) {
+    await chrome.storage.session.remove(TEMP_PAUSES_KEY);
+    return;
+  }
+  await chrome.storage.session.set({ [TEMP_PAUSES_KEY]: entries });
+}
+
+async function scheduleNextTempPauseAlarm(entries: TempPauseMap, now = Date.now(), retryAt: number | null = null): Promise<void> {
+  let earliest = retryAt !== null && Number.isFinite(retryAt) ? retryAt : Infinity;
+  for (const entry of Object.values(entries)) {
+    if (typeof entry.expiresAt === 'number' && Number.isFinite(entry.expiresAt) && entry.expiresAt > now) {
+      if (entry.expiresAt < earliest) earliest = entry.expiresAt;
+    }
+  }
+  if (Number.isFinite(earliest)) {
+    await chrome.alarms.create(TEMP_PAUSE_ALARM, { when: earliest });
+  } else if (typeof chrome.alarms.clear === 'function') {
+    await chrome.alarms.clear(TEMP_PAUSE_ALARM);
+  }
+}
+
+function recordReconcileState(report: { staticOk: boolean; quotaError: boolean; customBlockOk: boolean; httpsOnlyOk: boolean }): void {
+  if (report.quotaError) lastStaticQuotaError = true;
+  else if (report.staticOk) lastStaticQuotaError = false;
+  lastDynamicReconcileFailed = !(report.customBlockOk && report.httpsOnlyOk);
+}
+
+// Inner unlocked helper: must only be called while holding withMutationLock.
+async function reconcileUnlocked(
+  settings: SettingsV2,
+  options: { alwaysScheduleAlarm?: boolean; now?: number } = {}
+): Promise<{ report: Awaited<ReturnType<typeof reconcileAdblock>>; tempPauses: TempPauseMap }> {
+  const now = options.now ?? Date.now();
+  const raw = await readRawTempPauses();
+  const pruned = pruneTempPauses(raw, now);
+  if (pruned.changed) {
+    await writeTempPauses(pruned.entries);
+  }
+  const report = await reconcileAdblock(settings, undefined, pruned.entries, now);
+  recordReconcileState(report);
+  if (!report.timedPausesOk) {
+    await scheduleNextTempPauseAlarm(pruned.entries, now, now + TEMP_PAUSE_RETRY_MS);
+  } else if (pruned.changed || options.alwaysScheduleAlarm) {
+    await scheduleNextTempPauseAlarm(pruned.entries, now);
+  }
+  return { report, tempPauses: pruned.entries };
+}
+
+async function reconcileSerialized(
+  settings: SettingsV2,
+  options: { alwaysScheduleAlarm?: boolean; now?: number } = {}
+): Promise<{ report: Awaited<ReturnType<typeof reconcileAdblock>>; tempPauses: TempPauseMap }> {
+  return withMutationLock(() => reconcileUnlocked(settings, options));
+}
+
+function customBlocklistResponse(settings: SettingsV2) {
+  const domains = settings.filteringControls?.blockedDomains || {};
+  const hosts = Object.keys(domains).sort().map((hostname) => ({
+    hostname,
+    createdAt: typeof domains[hostname]?.createdAt === 'string' ? domains[hostname].createdAt : null,
+  }));
+  return { hosts, count: hosts.length, max: MAX_CUSTOM_BLOCKED_DOMAINS };
+}
+
 async function initialize(): Promise<void> {
   const { settings } = await initializeStorage();
   await chrome.alarms.create(FEED_ALARM, { periodInMinutes: 6 * 60 });
   await chrome.alarms.create(RETENTION_ALARM, { periodInMinutes: 24 * 60 });
-  // Reconcile static ad/tracker rulesets with stored settings. Never throws:
-  // reconcileAdblock reports failures instead so startup cannot crash.
-  await reconcileAdblock(settings);
+  // Reconcile static, session, and dynamic DNR rules with stored settings.
+  // Never throws: reconcileAdblock reports failures instead so startup cannot crash.
+  await reconcileSerialized(settings, { alwaysScheduleAlarm: true });
   const hasSiteAccess = await chrome.permissions.contains({ origins: CONTENT_ORIGINS });
   if (settings.continuousAccess && hasSiteAccess) {
     await syncContentScriptRegistration(true);
   } else if (settings.continuousAccess && settings.onboarding.confirmedAt && !hasSiteAccess) {
-    settings.continuousAccess = false;
-    await setSettings(settings);
+    await withMutationLock(async () => {
+      const fresh = await getSettings();
+      if (fresh.continuousAccess && fresh.onboarding.confirmedAt) {
+        fresh.continuousAccess = false;
+        await setSettings(fresh);
+      }
+    });
     await syncContentScriptRegistration(false);
   }
 }
@@ -362,7 +456,7 @@ async function notifyDesktop(event: ProtectionEvent, settings: SettingsV2): Prom
   }
 }
 
-async function updateSettingsFromPayload(payload: unknown): Promise<SettingsV2> {
+async function applySettingsPatchUnlocked(payload: unknown): Promise<SettingsV2> {
   if (!payload || typeof payload !== 'object') throw new Error('Settings payload is required.');
   const prior = await getSettings();
   const patch = payload as Record<string, unknown>;
@@ -384,14 +478,19 @@ async function updateSettingsFromPayload(payload: unknown): Promise<SettingsV2> 
   if (patch.adTrackerProtection && typeof patch.adTrackerProtection === 'object') {
     next.adTrackerProtection = applyAdTrackerPatch(next.adTrackerProtection, patch.adTrackerProtection);
   }
+  if (patch.filteringControls && typeof patch.filteringControls === 'object') {
+    next.filteringControls = applyFilteringControlsPatch(next.filteringControls, patch.filteringControls);
+  }
 
   // Persist the network gate before cancelling/removing permissions so alarms
   // and restarted workers observe the disabled state immediately.
   await setSettings(next);
   if (!next.desktop.sharingEnabled) await clearDesktopPrivacyCache();
-  // Keep ad/tracker runtime state (static rulesets + site exceptions)
-  // consistent with the new settings through the single reconciler.
-  await reconcileAdblock(next);
+  await reconcileUnlocked(next);
+  return next;
+}
+
+async function cleanupDisabledProviders(next: SettingsV2): Promise<void> {
   if (!next.onlineServices.enabled) {
     cancelAllProviders();
     await Promise.allSettled((Object.keys(PROVIDERS) as Array<keyof typeof PROVIDERS>).map(revokeProviderPermission));
@@ -403,6 +502,11 @@ async function updateSettingsFromPayload(payload: unknown): Promise<SettingsV2> 
       }
     }
   }
+}
+
+async function updateSettingsFromPayload(payload: unknown): Promise<SettingsV2> {
+  const next = await withMutationLock(() => applySettingsPatchUnlocked(payload));
+  await cleanupDisabledProviders(next);
   return next;
 }
 
@@ -433,25 +537,27 @@ async function handleRequest(request: RuntimeRequest, sender: chrome.runtime.Mes
       return { settings: await updateSettingsFromPayload(request.payload), providers: await providerDescriptors(await getSettings()) };
     case 'CONFIRM_ONBOARDING': {
       const payload = (request.payload || {}) as { hibp?: boolean; feed?: boolean; googleSafeBrowsing?: boolean; continuousAccess?: boolean };
-      const next = await updateSettingsFromPayload({ onlineServices: {
-        enabled: true, hibp: payload.hibp !== false, feed: payload.feed !== false,
-        googleSafeBrowsing: payload.googleSafeBrowsing === true
-      }, ...(typeof payload.continuousAccess === 'boolean' ? { continuousAccess: payload.continuousAccess } : {}) });
-      // Explicit onboarding acceptance enables local ad/tracker blocking under
-      // the v3 disclosure (migrated installs stay off until opted in).
-      next.adTrackerProtection.enabled = true;
-      await setSettings(next);
-      await reconcileAdblock(next);
-      if (typeof payload.continuousAccess === 'boolean') {
-        const granted = payload.continuousAccess && await chrome.permissions.contains({ origins: CONTENT_ORIGINS });
-        next.continuousAccess = granted;
-        await setSettings(next);
-        await syncContentScriptRegistration(granted);
-      }
-      next.onboarding.confirmedAt = new Date().toISOString();
-      next.onboarding.disclosureVersion = DISCLOSURE_VERSION;
-      next.onboarding.reuseResetNoticePending = false;
-      await setSettings(next);
+      const continuousGranted = typeof payload.continuousAccess === 'boolean'
+        ? payload.continuousAccess && await chrome.permissions.contains({ origins: CONTENT_ORIGINS })
+        : undefined;
+      const next = await withMutationLock(async () => {
+        const updated = await applySettingsPatchUnlocked({ onlineServices: {
+          enabled: true, hibp: payload.hibp !== false, feed: payload.feed !== false,
+          googleSafeBrowsing: payload.googleSafeBrowsing === true
+        }, ...(continuousGranted !== undefined ? { continuousAccess: continuousGranted } : {}) });
+        // Explicit onboarding acceptance enables local ad/tracker blocking under
+        // the v3 disclosure (migrated installs stay off until opted in).
+        updated.adTrackerProtection.enabled = true;
+        if (continuousGranted !== undefined) updated.continuousAccess = continuousGranted;
+        updated.onboarding.confirmedAt = new Date().toISOString();
+        updated.onboarding.disclosureVersion = DISCLOSURE_VERSION;
+        updated.onboarding.reuseResetNoticePending = false;
+        await setSettings(updated);
+        await reconcileUnlocked(updated);
+        return updated;
+      });
+      await cleanupDisabledProviders(next);
+      if (continuousGranted !== undefined) await syncContentScriptRegistration(continuousGranted);
       if (providerEnabled(next, 'feed')) {
         void (async () => {
           if ((await refreshDesktopPrivacyMode(next)).privacyMode) return;
@@ -463,18 +569,22 @@ async function handleRequest(request: RuntimeRequest, sender: chrome.runtime.Mes
     case 'REQUEST_CONTINUOUS_ACCESS': {
       const requested = (request.payload as { granted?: unknown } | undefined)?.granted === true;
       const granted = requested && await chrome.permissions.contains({ origins: CONTENT_ORIGINS });
-      const next = await getSettings();
-      next.continuousAccess = granted;
-      await setSettings(next);
+      await withMutationLock(async () => {
+        const next = await getSettings();
+        next.continuousAccess = granted;
+        await setSettings(next);
+      });
       await syncContentScriptRegistration(granted);
       return { granted };
     }
     case 'REVOKE_CONTINUOUS_ACCESS': {
       await syncContentScriptRegistration(false);
       const removed = await chrome.permissions.remove({ origins: CONTENT_ORIGINS });
-      const next = await getSettings();
-      next.continuousAccess = false;
-      await setSettings(next);
+      await withMutationLock(async () => {
+        const next = await getSettings();
+        next.continuousAccess = false;
+        await setSettings(next);
+      });
       return { removed };
     }
     case 'RUN_ON_DEMAND': {
@@ -555,11 +665,29 @@ async function handleRequest(request: RuntimeRequest, sender: chrome.runtime.Mes
       }
       return { reasons: findings.map(({ code }) => code) };
     }
-    case 'GET_ADBLOCK_STATE':
-      return getAdblockState(settings);
+    case 'GET_ADBLOCK_STATE': {
+      const now = Date.now();
+      const raw = await readRawTempPauses();
+      const pruned = pruneTempPauses(raw, now);
+      const state = await getAdblockState(settings);
+      const timedPauses = Object.keys(pruned.entries).sort().map((hostname) => ({
+        hostname,
+        expiresAt: pruned.entries[hostname].expiresAt,
+        createdAt: pruned.entries[hostname].createdAt,
+      }));
+      return { ...state, quotaError: lastStaticQuotaError, dynamicError: lastDynamicReconcileFailed, timedPauses };
+    }
     case 'GET_ADBLOCK_SITE_STATE': {
+      const now = Date.now();
       const location = await senderUrl(sender);
-      return getAdblockSiteState(location.url, settings, location.incognito);
+      const raw = await readRawTempPauses();
+      const pruned = pruneTempPauses(raw, now);
+      let tempPauses = pruned.entries;
+      if (pruned.changed) {
+        const reconciled = await reconcileSerialized(settings, { now });
+        tempPauses = reconciled.tempPauses;
+      }
+      return getAdblockSiteState(location.url, settings, location.incognito, undefined, tempPauses, now, lastDynamicReconcileFailed);
     }
     case 'GET_ADBLOCK_SITE_EXCEPTIONS': {
       const sites = settings.adTrackerProtection?.disabledSites;
@@ -588,13 +716,97 @@ async function handleRequest(request: RuntimeRequest, sender: chrome.runtime.Mes
           throw Object.assign(new Error('Site exception does not match the current tab.'), { code: 'INVALID_MESSAGE' });
         }
       }
-      const applied = setSiteException(await getSettings(), normalized, disabled);
-      if ('error' in applied) throw Object.assign(new Error(applied.error), { code: 'INVALID_MESSAGE' });
-      const updated = applied.settings as SettingsV2;
-      await setSettings(updated);
-      await reconcileAdblock(updated);
-      const fresh = await getSettings();
-      return getAdblockSiteState(location.url || null, fresh, location.incognito);
+      return withMutationLock(async () => {
+        const now = Date.now();
+        const applied = setSiteException(await getSettings(), normalized, disabled);
+        if ('error' in applied) throw Object.assign(new Error(applied.error), { code: 'INVALID_MESSAGE' });
+        const updated = applied.settings as SettingsV2;
+        await setSettings(updated);
+        const { report, tempPauses } = await reconcileUnlocked(updated, { now });
+        return getAdblockSiteState(location.url || null, updated, location.incognito, undefined, tempPauses, now, lastDynamicReconcileFailed || !(report.customBlockOk && report.httpsOnlyOk));
+      });
+    }
+    case 'SET_TIMED_SITE_PAUSE': {
+      const payload = (request.payload || {}) as { hostname?: unknown; duration?: unknown };
+      const duration = payload.duration;
+      if (duration !== '15m' && duration !== '1h' && duration !== 'session' && duration !== 'resume') {
+        throw Object.assign(new Error('Invalid pause duration.'), { code: 'INVALID_MESSAGE' });
+      }
+      const location = await senderUrl(sender);
+      if (location.incognito || chrome.extension?.inIncognitoContext === true) {
+        throw Object.assign(new Error('Timed site pauses are not persisted in incognito.'), { code: 'PERMISSION_REQUIRED' });
+      }
+      const normalized = normalizeExceptionHostname(payload.hostname);
+      if (!normalized) throw Object.assign(new Error('A valid hostname is required.'), { code: 'INVALID_MESSAGE' });
+      if (location.url && sender.tab?.url && exceptionHostnameFromUrl(sender.tab.url) !== null) {
+        const tabHost = exceptionHostnameFromUrl(location.url);
+        if (tabHost !== normalized) {
+          throw Object.assign(new Error('Timed pause does not match the current tab.'), { code: 'INVALID_MESSAGE' });
+        }
+      }
+      return withMutationLock(async () => {
+        const now = Date.now();
+        const fresh = await getSettings();
+        const pruned = pruneTempPauses(await readRawTempPauses(), now);
+        const entries: TempPauseMap = { ...pruned.entries };
+        const typedDuration = duration as TempPauseDuration;
+        if (typedDuration === 'resume') {
+          delete entries[normalized];
+        } else {
+          if (!(normalized in entries) && Object.keys(entries).length >= MAX_TEMP_PAUSES) {
+            throw Object.assign(new Error(`Timed pause limit reached (maximum ${MAX_TEMP_PAUSES}).`), { code: 'INVALID_MESSAGE' });
+          }
+          const expiresAt = typedDuration === 'session'
+            ? null
+            : now + TEMP_PAUSE_DURATIONS_MS[typedDuration];
+          entries[normalized] = { expiresAt, createdAt: new Date(now).toISOString() };
+        }
+        await writeTempPauses(entries);
+        const report = await reconcileAdblock(fresh, undefined, entries, now);
+        recordReconcileState(report);
+        await scheduleNextTempPauseAlarm(entries, now, report.timedPausesOk ? null : now + TEMP_PAUSE_RETRY_MS);
+        return getAdblockSiteState(location.url || null, fresh, location.incognito, undefined, entries, now, lastDynamicReconcileFailed);
+      });
+    }
+    case 'GET_CUSTOM_BLOCKLIST':
+      return customBlocklistResponse(settings);
+    case 'SET_CUSTOM_BLOCKED_DOMAIN': {
+      const payload = (request.payload || {}) as { hostname?: unknown; blocked?: unknown };
+      const blocked = payload.blocked === true;
+      return withMutationLock(async () => {
+        const now = Date.now();
+        const applied = setCustomBlockedDomain(await getSettings(), payload.hostname, blocked);
+        if ('error' in applied) throw Object.assign(new Error(applied.error), { code: 'INVALID_MESSAGE' });
+        const updated = applied.settings as SettingsV2;
+        await setSettings(updated);
+        const pruned = pruneTempPauses(await readRawTempPauses(), now);
+        const entries: TempPauseMap = { ...pruned.entries };
+        let clearedTimedPause = false;
+        if (blocked && Object.prototype.hasOwnProperty.call(entries, applied.hostname)) {
+          delete entries[applied.hostname];
+          clearedTimedPause = true;
+        }
+        if (clearedTimedPause || pruned.changed) {
+          await writeTempPauses(entries);
+        }
+        const report = await reconcileAdblock(updated, undefined, entries, now);
+        recordReconcileState(report);
+        if (!report.timedPausesOk) {
+          await scheduleNextTempPauseAlarm(entries, now, now + TEMP_PAUSE_RETRY_MS);
+        } else if (clearedTimedPause || pruned.changed) {
+          await scheduleNextTempPauseAlarm(entries, now);
+        }
+        return {
+          hostname: applied.hostname,
+          ...customBlocklistResponse(updated),
+          ok: report.ok,
+          error: report.error,
+          clearedTimedPause,
+          overriddenByException: blocked && Object.prototype.hasOwnProperty.call(
+            updated.adTrackerProtection?.disabledSites || {}, applied.hostname
+          ),
+        };
+      });
     }
     case 'GET_CONTENT_STATE': {
       const location = await senderUrl(sender);
@@ -643,17 +855,23 @@ async function handleRequest(request: RuntimeRequest, sender: chrome.runtime.Mes
       const location = await senderUrl(sender);
       const domain = registrableDomain(new URL(location.url).hostname);
       const duration = (request.payload as { duration?: string })?.duration;
-      settings.sites[domain] = { pausedUntil: duration === 'hour' ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null, createdAt: new Date().toISOString() };
-      await setSettings(settings);
-      return { domain, rule: settings.sites[domain] };
+      return withMutationLock(async () => {
+        const fresh = await getSettings();
+        fresh.sites[domain] = { pausedUntil: duration === 'hour' ? new Date(Date.now() + 60 * 60 * 1000).toISOString() : null, createdAt: new Date().toISOString() };
+        await setSettings(fresh);
+        return { domain, rule: fresh.sites[domain] };
+      });
     }
     case 'RESUME_SITE': {
       const payloadDomain = String((request.payload as { domain?: string })?.domain || '');
       const location = await senderUrl(sender);
       const domain = payloadDomain && sender.url?.startsWith(`chrome-extension://${chrome.runtime.id}/`) ? registrableDomain(payloadDomain) : registrableDomain(new URL(location.url).hostname);
-      delete settings.sites[domain];
-      await setSettings(settings);
-      return { domain };
+      return withMutationLock(async () => {
+        const fresh = await getSettings();
+        delete fresh.sites[domain];
+        await setSettings(fresh);
+        return { domain };
+      });
     }
     case 'CONTINUE_ONCE': {
       const location = await senderUrl(sender);
@@ -710,6 +928,9 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       await scheduledFeedUpdate(settings);
     }
     if (alarm.name === RETENTION_ALARM) await getHistory();
+    if (alarm.name === TEMP_PAUSE_ALARM) {
+      await reconcileSerialized(await getSettings(), { alwaysScheduleAlarm: true });
+    }
   })();
 });
 
@@ -724,39 +945,43 @@ chrome.permissions.onRemoved.addListener((permissions) => {
   if (!touchesContent && !touchesNative && !touchedProviders.length) return;
   const run = permissionReconcileQueue.then(async () => {
     await ready;
-    const settings = await getSettings();
-    let changed = false;
-    if (touchesContent) {
-      const hasAllSites = await chrome.permissions.contains({ origins: CONTENT_ORIGINS });
-      if (!hasAllSites) {
-        if (settings.continuousAccess) {
-          settings.continuousAccess = false;
-          changed = true;
-        }
-        await syncContentScriptRegistration(false);
-      }
-    }
-    if (touchesNative) {
-      const hasNative = await chrome.permissions.contains({ permissions: ['nativeMessaging'] });
-      if (!hasNative) {
-        await clearDesktopPrivacyCache();
-        if (settings.desktop.sharingEnabled) {
-          settings.desktop.sharingEnabled = false;
-          changed = true;
+    let shouldUnregisterContent = false;
+    await withMutationLock(async () => {
+      const settings = await getSettings();
+      let changed = false;
+      if (touchesContent) {
+        const hasAllSites = await chrome.permissions.contains({ origins: CONTENT_ORIGINS });
+        if (!hasAllSites) {
+          if (settings.continuousAccess) {
+            settings.continuousAccess = false;
+            changed = true;
+          }
+          shouldUnregisterContent = true;
         }
       }
-    }
-    for (const id of touchedProviders) {
-      const hasOrigin = await chrome.permissions.contains({ origins: [...PROVIDERS[id].origins] });
-      if (!hasOrigin) {
-        cancelProvider(id);
-        if (settings.onlineServices[id]) {
-          settings.onlineServices[id] = false;
-          changed = true;
+      if (touchesNative) {
+        const hasNative = await chrome.permissions.contains({ permissions: ['nativeMessaging'] });
+        if (!hasNative) {
+          await clearDesktopPrivacyCache();
+          if (settings.desktop.sharingEnabled) {
+            settings.desktop.sharingEnabled = false;
+            changed = true;
+          }
         }
       }
-    }
-    if (changed) await setSettings(settings);
+      for (const id of touchedProviders) {
+        const hasOrigin = await chrome.permissions.contains({ origins: [...PROVIDERS[id].origins] });
+        if (!hasOrigin) {
+          cancelProvider(id);
+          if (settings.onlineServices[id]) {
+            settings.onlineServices[id] = false;
+            changed = true;
+          }
+        }
+      }
+      if (changed) await setSettings(settings);
+    });
+    if (shouldUnregisterContent) await syncContentScriptRegistration(false);
   });
   permissionReconcileQueue = run.then(() => undefined, () => undefined);
 });
@@ -783,9 +1008,9 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes[SETTINGS_KEY]) {
     const nextSettings = changes[SETTINGS_KEY].newValue as SettingsV2 | undefined;
     if (!nextSettings?.onlineServices.enabled) cancelAllProviders();
-    // Reconcile ad/tracker runtime state; the sync diffs and no-ops when
-    // nothing changed, and never throws.
-    if (nextSettings) void reconcileAdblock(nextSettings);
+    // Reconcile ad/tracker, pause, blocklist, and HTTPS-Only runtime state;
+    // the serialized sync diffs and no-ops when nothing changed, and never throws.
+    if (nextSettings) void reconcileSerialized(nextSettings);
     void chrome.tabs.query({}).then((tabs) => Promise.allSettled(tabs.filter((tab) => tab.id).map((tab) => chrome.tabs.sendMessage(tab.id!, { type: 'SETTINGS_CHANGED' }))));
   }
 });

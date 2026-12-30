@@ -23,6 +23,13 @@ export interface AdTrackerProtection {
   disabledSites: Record<string, { createdAt: string }>;
 }
 
+// Filtering controls that run independently of the static ad/tracker
+// master switch (session pauses/exceptions apply across all active layers).
+export interface FilteringControls {
+  httpsOnly: boolean;
+  blockedDomains: Record<string, { createdAt: string }>;
+}
+
 export interface SettingsV2 {
   version: 2;
   onboarding: {
@@ -33,6 +40,7 @@ export interface SettingsV2 {
   continuousAccess: boolean;
   credentialProtection: boolean;
   adTrackerProtection: AdTrackerProtection;
+  filteringControls: FilteringControls;
   onlineServices: {
     enabled: boolean;
     hibp: boolean;
@@ -117,7 +125,8 @@ export const REQUEST_TYPES = new Set([
   'EXPORT_HISTORY', 'GET_PROVIDER_DESCRIPTORS', 'SET_GOOGLE_KEY',
   'REPORT_FINDING', 'CONTINUE_ONCE', 'GET_CONTENT_STATE', 'GET_ADBLOCK_STATE',
   'GET_ADBLOCK_SITE_STATE', 'SET_ADBLOCK_SITE_EXCEPTION', 'GET_ADBLOCK_SITE_EXCEPTIONS',
-  'GET_DESKTOP_STATUS', 'SYNC_DESKTOP_THEME', 'OPEN_DESKTOP_APP'
+  'GET_DESKTOP_STATUS', 'SYNC_DESKTOP_THEME', 'OPEN_DESKTOP_APP',
+  'SET_TIMED_SITE_PAUSE', 'GET_CUSTOM_BLOCKLIST', 'SET_CUSTOM_BLOCKED_DOMAIN'
 ]);
 
 export function isThemeKey(value: unknown): value is ThemeKey {

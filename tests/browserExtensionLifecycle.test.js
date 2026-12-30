@@ -229,6 +229,9 @@ describe('browser extension sender privilege boundary', () => {
       'GET_DESKTOP_STATUS',
       'SYNC_DESKTOP_THEME',
       'OPEN_DESKTOP_APP',
+      'SET_TIMED_SITE_PAUSE',
+      'GET_CUSTOM_BLOCKLIST',
+      'SET_CUSTOM_BLOCKED_DOMAIN',
     ];
     for (const type of restricted) {
       const res = await h.sendRuntime(type, { hostname: 'example.com', disabled: true, key: 'abc' }, contentSender);
@@ -963,5 +966,302 @@ describe('desktop companion bridge and themed content overlay', () => {
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+});
+
+describe('filtering controls lifecycle (timed pauses, HTTPS-Only, custom blocklist, headroom)', () => {
+  const popupSender = { id: RUNTIME_ID, url: `${EXT_ORIGIN}/popup.html`, origin: EXT_ORIGIN };
+
+  function attachFullDnrAndAlarms(h, initial = {}) {
+    let enabled = [...(initial.enabledRulesets || [])];
+    let sessionRules = (initial.sessionRules || []).map((r) => ({ ...r }));
+    let dynamicRules = (initial.dynamicRules || []).map((r) => ({ ...r }));
+    let availableStatic = initial.availableStaticRuleCount ?? 15000;
+    let staticError = initial.staticError || null;
+    const alarmsCreated = [];
+    const alarmsCleared = [];
+    const calls = { sessionUpdate: 0, dynamicUpdate: 0 };
+
+    h.chromeMock.alarms.create = async (name, info) => { alarmsCreated.push({ name, info }); };
+    h.chromeMock.alarms.clear = async (name) => { alarmsCleared.push(name); return true; };
+    h.chromeMock.declarativeNetRequest = {
+      getEnabledRulesets: async () => [...enabled],
+      updateEnabledRulesets: async (opts) => {
+        if (staticError) throw staticError;
+        const next = new Set(enabled);
+        for (const id of opts.disableRulesetIds || []) next.delete(id);
+        for (const id of opts.enableRulesetIds || []) next.add(id);
+        enabled = [...next];
+      },
+      getAvailableStaticRuleCount: async () => availableStatic,
+      getSessionRules: async () => sessionRules.map((r) => ({ ...r })),
+      updateSessionRules: async (opts) => {
+        calls.sessionUpdate += 1;
+        const remaining = sessionRules.filter((r) => !(opts.removeRuleIds || []).includes(r.id));
+        sessionRules = [...remaining, ...(opts.addRules || [])];
+      },
+      getDynamicRules: async () => dynamicRules.map((r) => ({ ...r })),
+      updateDynamicRules: async (opts) => {
+        calls.dynamicUpdate += 1;
+        const remaining = dynamicRules.filter((r) => !(opts.removeRuleIds || []).includes(r.id));
+        dynamicRules = [...remaining, ...(opts.addRules || [])];
+      },
+    };
+    return {
+      alarmsCreated,
+      alarmsCleared,
+      calls,
+      sessionRules: () => sessionRules,
+      dynamicRules: () => dynamicRules,
+      setAvailableStatic: (n) => { availableStatic = n; },
+      setStaticError: (err) => { staticError = err; },
+    };
+  }
+
+  function baseSettings(overrides = {}) {
+    return {
+      version: 2,
+      onboarding: { disclosureVersion: 3, confirmedAt: '2026-01-01T00:00:00.000Z', reuseResetNoticePending: false },
+      continuousAccess: false,
+      credentialProtection: true,
+      adTrackerProtection: { enabled: true, blockAds: true, blockTrackers: true, disabledSites: {} },
+      filteringControls: { httpsOnly: false, blockedDomains: {} },
+      onlineServices: { enabled: false, hibp: false, feed: false, googleSafeBrowsing: false },
+      history: { enabled: true, retentionDays: 30 },
+      desktop: { sharingEnabled: false },
+      sites: {},
+      ...overrides,
+    };
+  }
+
+  it('handles timed pause 15m/1h/session/resume, alarm expiry, and cold-start reconciliation', async () => {
+    const h = createHarness({ local: { settingsV2: baseSettings() } });
+    const dnr = attachFullDnrAndAlarms(h);
+    h.chromeMock.tabs.query = async () => [{ id: 10, url: 'https://news.example/article', incognito: false }];
+    h.loadBackground();
+    await flush();
+
+    // Pause for 15 min -> writes session storage, creates expiry alarm, adds session DNR rules.
+    const paused15 = await h.sendRuntime('SET_TIMED_SITE_PAUSE', { hostname: 'news.example', duration: '15m' }, popupSender);
+    assert.equal(paused15.ok, true);
+    assert.ok(paused15.payload.timedPause && typeof paused15.payload.timedPause.expiresAt === 'number');
+    assert.equal(dnr.sessionRules().filter((r) => r.id >= 101000 && r.id < 102000).length, 2);
+    assert.ok(dnr.alarmsCreated.some((a) => a.name === 'soterios-temp-pause-expiry-v2'));
+
+    // GET_ADBLOCK_SITE_STATE does NOT write session storage or update DNR when nothing expired.
+    const sessionSetsBefore = h.session.calls.set;
+    const dnrUpdatesBefore = dnr.calls.sessionUpdate;
+    const check = await h.sendRuntime('GET_ADBLOCK_SITE_STATE', {}, popupSender);
+    assert.equal(check.ok, true);
+    assert.equal(h.session.calls.set, sessionSetsBefore);
+    assert.equal(dnr.calls.sessionUpdate, dnrUpdatesBefore);
+
+    // Expire pause, then fire TEMP_PAUSE_ALARM -> clears storage, clears alarm, removes session DNR rules.
+    h.session.backing.tempAdblockPausesV2['news.example'].expiresAt = Date.now() - 1000;
+    h.listeners.onAlarm[0]({ name: 'soterios-temp-pause-expiry-v2' });
+    await flush();
+    assert.equal('tempAdblockPausesV2' in h.session.backing, false);
+    assert.equal(dnr.sessionRules().filter((r) => r.id >= 101000 && r.id < 102000).length, 0);
+    assert.ok(dnr.alarmsCleared.includes('soterios-temp-pause-expiry-v2'));
+
+    // Session pause survives worker restart inside storage.session and rebuilds rules on initialize().
+    h.session.backing.tempAdblockPausesV2 = {
+      'keep.example': { expiresAt: null, createdAt: new Date().toISOString() },
+    };
+    dnr.sessionRules().length = 0;
+    h.loadBackground();
+    await flush();
+    assert.equal(dnr.sessionRules().filter((r) => r.id >= 101000 && r.id < 102000).length, 2);
+
+    // Resume removes session pause cleanly.
+    const resumed = await h.sendRuntime('SET_TIMED_SITE_PAUSE', { hostname: 'keep.example', duration: 'resume' }, popupSender);
+    assert.equal(resumed.ok, true);
+    assert.equal('tempAdblockPausesV2' in h.session.backing, false);
+    assert.equal(dnr.sessionRules().filter((r) => r.id >= 101000 && r.id < 102000).length, 0);
+  });
+
+  it('rejects incognito timed pauses without persisting or scheduling alarms', async () => {
+    const h = createHarness({ local: { settingsV2: baseSettings() } });
+    const dnr = attachFullDnrAndAlarms(h);
+    h.chromeMock.tabs.query = async () => [{ id: 20, url: 'https://private.example/', incognito: true }];
+    h.loadBackground();
+    await flush();
+
+    const tabIncog = await h.sendRuntime('SET_TIMED_SITE_PAUSE', { hostname: 'private.example', duration: '15m' }, popupSender);
+    assert.equal(tabIncog.ok, false);
+    assert.equal(tabIncog.error.code, 'PERMISSION_REQUIRED');
+    assert.equal('tempAdblockPausesV2' in h.session.backing, false);
+    assert.equal(dnr.alarmsCreated.some((a) => a.name === 'soterios-temp-pause-expiry-v2'), false);
+
+    // Split-incognito context flag also blocks persistence even if tab.incognito is false.
+    h.chromeMock.tabs.query = async () => [{ id: 21, url: 'https://split.example/', incognito: false }];
+    h.chromeMock.extension = { inIncognitoContext: true };
+    const splitIncog = await h.sendRuntime('SET_TIMED_SITE_PAUSE', { hostname: 'split.example', duration: 'session' }, popupSender);
+    assert.equal(splitIncog.ok, false);
+    assert.equal(splitIncog.error.code, 'PERMISSION_REQUIRED');
+    assert.equal('tempAdblockPausesV2' in h.session.backing, false);
+  });
+
+  it('serializes concurrent timed pause mutations without clobbering or duplicate rule IDs', async () => {
+    const h = createHarness({ local: { settingsV2: baseSettings() } });
+    const dnr = attachFullDnrAndAlarms(h);
+    h.chromeMock.tabs.query = async () => [{ id: 10, url: 'https://a.example/', incognito: false }];
+    h.loadBackground();
+    await flush();
+
+    await Promise.all([
+      h.sendRuntime('SET_TIMED_SITE_PAUSE', { hostname: 'a.example', duration: '15m' }, popupSender),
+      h.sendRuntime('SET_TIMED_SITE_PAUSE', { hostname: 'b.example', duration: '1h' }, popupSender),
+    ]);
+
+    assert.deepEqual(Object.keys(h.session.backing.tempAdblockPausesV2).sort(), ['a.example', 'b.example']);
+    const pauseIds = dnr.sessionRules().filter((r) => r.id >= 101000 && r.id < 102000).map((r) => r.id);
+    assert.equal(pauseIds.length, 4);
+    assert.equal(new Set(pauseIds).size, 4);
+  });
+
+  it('clears timed pause on custom block, flags exception override, and runs HTTPS-Only independently', async () => {
+    const h = createHarness({
+      local: {
+        settingsV2: baseSettings({
+          adTrackerProtection: {
+            enabled: false,
+            blockAds: true,
+            blockTrackers: true,
+            disabledSites: { 'exc.example': { createdAt: '2026-01-01T00:00:00.000Z' } },
+          },
+        }),
+      },
+    });
+    const dnr = attachFullDnrAndAlarms(h);
+    h.chromeMock.tabs.query = async () => [{ id: 10, url: 'https://ads.example/', incognito: false }];
+    h.loadBackground();
+    await flush();
+
+    // Enable HTTPS-Only while adTrackerProtection.enabled === false -> installs upgrade + exceptions.
+    const httpsRes = await h.sendRuntime('UPDATE_SETTINGS', { filteringControls: { httpsOnly: true } }, popupSender);
+    assert.equal(httpsRes.ok, true);
+    assert.ok(dnr.dynamicRules().some((r) => r.id === 201000));
+    assert.ok(dnr.sessionRules().some((r) => r.id === 100000));
+
+    // Add timed pause, then custom-block the same host -> timed pause clears immediately.
+    await h.sendRuntime('SET_TIMED_SITE_PAUSE', { hostname: 'ads.example', duration: '1h' }, popupSender);
+    assert.ok('ads.example' in h.session.backing.tempAdblockPausesV2);
+    const blockRes = await h.sendRuntime('SET_CUSTOM_BLOCKED_DOMAIN', { hostname: 'https://ADS.Example/track', blocked: true }, popupSender);
+    assert.equal(blockRes.ok, true);
+    assert.equal(blockRes.payload.hostname, 'ads.example');
+    assert.equal(blockRes.payload.clearedTimedPause, true);
+    assert.equal(blockRes.payload.overriddenByException, false);
+    assert.equal('tempAdblockPausesV2' in h.session.backing, false);
+
+    // Blocking a host with a permanent exception flags overriddenByException.
+    const excBlock = await h.sendRuntime('SET_CUSTOM_BLOCKED_DOMAIN', { hostname: 'exc.example', blocked: true }, popupSender);
+    assert.equal(excBlock.ok, true);
+    assert.equal(excBlock.payload.overriddenByException, true);
+
+    // Loopback host rejected.
+    const loopRes = await h.sendRuntime('SET_CUSTOM_BLOCKED_DOMAIN', { hostname: 'localhost', blocked: true }, popupSender);
+    assert.equal(loopRes.ok, false);
+    assert.equal(loopRes.error.code, 'INVALID_MESSAGE');
+
+    // GET_CUSTOM_BLOCKLIST lists sorted normalized hosts.
+    const listRes = await h.sendRuntime('GET_CUSTOM_BLOCKLIST', {}, popupSender);
+    assert.deepEqual(listRes.payload.hosts.map((e) => e.hostname), ['ads.example', 'exc.example']);
+  });
+
+  it('reports low static headroom and clears quotaError after a healthy reconcile', async () => {
+    const h = createHarness({ local: { settingsV2: baseSettings() } });
+    const dnr = attachFullDnrAndAlarms(h, {
+      availableStaticRuleCount: 420,
+      staticError: new Error('static rule quota exceeded'),
+    });
+    h.loadBackground();
+    await flush();
+
+    const degraded = await h.sendRuntime('GET_ADBLOCK_STATE', {}, popupSender);
+    assert.equal(degraded.ok, true);
+    assert.equal(degraded.payload.availableStaticRuleCount, 420);
+    assert.equal(degraded.payload.lowHeadroom, true);
+    assert.equal(degraded.payload.quotaError, true);
+
+    dnr.setStaticError(null);
+    dnr.setAvailableStatic(12000);
+    await h.sendRuntime('UPDATE_SETTINGS', { adTrackerProtection: { enabled: true } }, popupSender);
+    const recovered = await h.sendRuntime('GET_ADBLOCK_STATE', {}, popupSender);
+    assert.equal(recovered.payload.lowHeadroom, false);
+    assert.equal(recovered.payload.quotaError, false);
+  });
+
+  it('schedules a retry alarm when expired pause rule removal fails and surfaces dynamic errors', async () => {
+    const h = createHarness({ local: { settingsV2: baseSettings() } });
+    const dnr = attachFullDnrAndAlarms(h);
+    h.chromeMock.tabs.query = async () => [{ id: 10, url: 'https://retry.example/', incognito: false }];
+    h.loadBackground();
+    await flush();
+
+    await h.sendRuntime('SET_TIMED_SITE_PAUSE', { hostname: 'retry.example', duration: '15m' }, popupSender);
+    h.session.backing.tempAdblockPausesV2['retry.example'].expiresAt = Date.now() - 1000;
+    const origUpdateSession = h.chromeMock.declarativeNetRequest.updateSessionRules;
+    h.chromeMock.declarativeNetRequest.updateSessionRules = async () => { throw new Error('session busy'); };
+    dnr.alarmsCreated.length = 0;
+    dnr.alarmsCleared.length = 0;
+
+    h.listeners.onAlarm[0]({ name: 'soterios-temp-pause-expiry-v2' });
+    await flush();
+    assert.equal('tempAdblockPausesV2' in h.session.backing, false);
+    assert.ok(dnr.alarmsCreated.some((a) => a.name === 'soterios-temp-pause-expiry-v2' && a.info.when > Date.now()));
+    assert.equal(dnr.alarmsCleared.includes('soterios-temp-pause-expiry-v2'), false);
+
+    // Restore session updates and verify dynamic rule failure surfaces dynamicError + applyWarning.
+    h.chromeMock.declarativeNetRequest.updateSessionRules = origUpdateSession;
+    const origUpdateDynamic = h.chromeMock.declarativeNetRequest.updateDynamicRules;
+    h.chromeMock.declarativeNetRequest.updateDynamicRules = async () => { throw new Error('dynamic quota'); };
+    const failBlock = await h.sendRuntime('SET_CUSTOM_BLOCKED_DOMAIN', { hostname: 'retry.example', blocked: true }, popupSender);
+    assert.equal(failBlock.ok, true);
+    assert.equal(failBlock.payload.ok, false);
+    const adState = await h.sendRuntime('GET_ADBLOCK_STATE', {}, popupSender);
+    assert.equal(adState.payload.dynamicError, true);
+    const siteState = await h.sendRuntime('GET_ADBLOCK_SITE_STATE', {}, popupSender);
+    assert.equal(siteState.payload.applyWarning, true);
+
+    h.chromeMock.declarativeNetRequest.updateDynamicRules = origUpdateDynamic;
+    await h.sendRuntime('UPDATE_SETTINGS', { filteringControls: { httpsOnly: false } }, popupSender);
+    assert.equal((await h.sendRuntime('GET_ADBLOCK_STATE', {}, popupSender)).payload.dynamicError, false);
+  });
+
+  it('serializes overlapping whole-settings mutations without losing blocklist or httpsOnly updates', async () => {
+    const h = createHarness({ local: { settingsV2: baseSettings() } });
+    attachFullDnrAndAlarms(h);
+    h.chromeMock.tabs.query = async () => [{ id: 10, url: 'https://news.example/', incognito: false }];
+    const origGet = h.local.get.bind(h.local);
+    h.local.get = async (keys) => {
+      const value = await origGet(keys);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      return value;
+    };
+    h.loadBackground();
+    await flush();
+
+    await Promise.all([
+      h.sendRuntime('UPDATE_SETTINGS', { filteringControls: { httpsOnly: true } }, popupSender),
+      h.sendRuntime('SET_CUSTOM_BLOCKED_DOMAIN', { hostname: 'tracker.example', blocked: true }, popupSender),
+      h.sendRuntime('PAUSE_SITE', { duration: 'hour' }, popupSender),
+    ]);
+
+    const saved = h.local.backing.settingsV2;
+    assert.equal(saved.filteringControls.httpsOnly, true);
+    assert.ok('tracker.example' in saved.filteringControls.blockedDomains);
+    assert.ok('news.example' in saved.sites);
+  });
+
+  it('checks options/popup error preservation, override refresh, and custom-only status wiring', () => {
+    const optionsSource = fs.readFileSync(path.join(__dirname, '..', 'browser-extension', 'src', 'options.ts'), 'utf8');
+    assert.match(optionsSource, /if \(result\?\.ok === false\)[\s\S]*?showCustomBlockMessage\(result\.error/);
+    assert.match(optionsSource, /const exceptionHosts = await renderAdblockSiteExceptions\(\);[\s\S]*?await renderCustomBlocklist\(exceptionHosts\);/);
+
+    const popupSource = fs.readFileSync(path.join(__dirname, '..', 'browser-extension', 'src', 'popup.ts'), 'utf8');
+    assert.match(popupSource, /!state\.applyWarning && !state\.adblockDesiredActive && \(state\.httpsOnly \|\| state\.customBlocked\)/);
+    assert.match(popupSource, /if \(result\?\.ok === false\)[\s\S]*?actionError = result\.error/);
+    assert.match(popupSource, /await Promise\.all\(\[loadAdblock\(\), loadAdblockSite\(\)\]\);[\s\S]*?if \(actionError\)/);
   });
 });

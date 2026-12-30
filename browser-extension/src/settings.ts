@@ -1,5 +1,5 @@
 import {
-  AdTrackerProtection, DISCLOSURE_VERSION, DisplaySettings, HISTORY_RETENTION_DAYS, SETTINGS_VERSION,
+  AdTrackerProtection, DISCLOSURE_VERSION, DisplaySettings, FilteringControls, HISTORY_RETENTION_DAYS, SETTINGS_VERSION,
   SettingsV2, isThemeKey
 } from './contracts';
 import { normalizeDisabledSites, normalizeExceptionHostname } from './adblock';
@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: SettingsV2 = {
   // confirmation enables it explicitly, and migrated installs keep it off
   // so upgrades never silently change site behavior.
   adTrackerProtection: { enabled: false, blockAds: true, blockTrackers: true, disabledSites: {} },
+  filteringControls: { httpsOnly: false, blockedDomains: {} },
   onlineServices: {
     enabled: true,
     hibp: true,
@@ -60,6 +61,7 @@ export function migrateSettings(local: Record<string, unknown>, sync: Record<str
     // Existing installs predate ad/tracker protection: normalize any stored
     // value but keep blocking off unless the user explicitly enabled it.
     settings.adTrackerProtection = normalizeAdTrackerProtection(current.adTrackerProtection);
+    settings.filteringControls = normalizeFilteringControls(current.filteringControls);
     settings.sites = current.sites && typeof current.sites === 'object' ? current.sites : {};
   } else {
     const privacyMode = local.privacyMode ?? sync.privacyMode;
@@ -171,6 +173,18 @@ export function normalizeAdTrackerProtection(value: unknown): AdTrackerProtectio
     blockAds: typeof candidate.blockAds === 'boolean' ? candidate.blockAds : fallback.blockAds,
     blockTrackers: typeof candidate.blockTrackers === 'boolean' ? candidate.blockTrackers : fallback.blockTrackers,
     disabledSites: normalizeDisabledSites(candidate.disabledSites),
+  };
+}
+
+export function normalizeFilteringControls(value: unknown): FilteringControls {
+  const fallback = cloneDefaults().filteringControls;
+  if (!value || typeof value !== 'object') {
+    return { ...fallback, blockedDomains: { ...fallback.blockedDomains } };
+  }
+  const candidate = value as Record<string, unknown>;
+  return {
+    httpsOnly: typeof candidate.httpsOnly === 'boolean' ? candidate.httpsOnly : fallback.httpsOnly,
+    blockedDomains: normalizeDisabledSites(candidate.blockedDomains),
   };
 }
 
