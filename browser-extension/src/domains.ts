@@ -1,6 +1,9 @@
 const COMMON_TWO_LEVEL_SUFFIXES = new Set([
   'co.uk', 'org.uk', 'ac.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp',
-  'com.br', 'com.mx', 'com.sg', 'com.tr', 'co.in', 'co.za', 'com.cn', 'com.tw'
+  'com.br', 'com.mx', 'com.sg', 'com.tr', 'co.in', 'co.za', 'com.cn', 'com.tw',
+  'gov.uk', 'me.uk', 'edu.au', 'gov.au', 'net.nz', 'co.kr', 'com.ar', 'co.il',
+  'co.id', 'com.hk', 'co.th', 'com.my', 'com.ph', 'com.vn', 'com.ua', 'com.pe',
+  'com.co', 'com.ng', 'co.ke'
 ]);
 
 export function normalizeHostname(input: string): string {
