@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { ExtensionBridge } = require('../src/main/extensionBridge');
 const featureFlags = require('../src/core/featureFlags');
+const { resolveThemeName } = require('../src/utils/themes');
 
 function makeBridge(options = {}) {
   const replies = [];
@@ -87,5 +88,27 @@ describe('ExtensionBridge NativeEnvelopeV2 handlers', () => {
     const hostSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'native-host', 'host.js'), 'utf8');
     assert.match(hostSource, /const mayLaunch = envelope\.type === 'REPORT_FINDING' \|\| envelope\.type === 'OPEN_APP';/);
     assert.doesNotMatch(hostSource, /mayLaunch[^\n]*HELLO|mayLaunch[^\n]*PING|mayLaunch[^\n]*GET_THEME/);
+  });
+
+  it('resolves desktop GET_THEME default to dark matching main.js wiring', async () => {
+    const settings = {};
+    const db = { getSetting: (key, fallback) => (key in settings ? settings[key] : fallback) };
+    const { bridge, replies } = makeBridge({
+      getTheme: () => resolveThemeName(db.getSetting('ui.theme', 'dark')),
+    });
+
+    await bridge.handleMessage({}, { protocol: 2, requestId: 'req_theme_def1', type: 'GET_THEME', payload: {} });
+    assert.deepEqual(replies[0].payload, { theme: 'dark' });
+
+    settings['ui.theme'] = 'system';
+    await bridge.handleMessage({}, { protocol: 2, requestId: 'req_theme_sys1', type: 'GET_THEME', payload: {} });
+    assert.deepEqual(replies[1].payload, { theme: 'dark' });
+
+    settings['ui.theme'] = 'black-red';
+    await bridge.handleMessage({}, { protocol: 2, requestId: 'req_theme_leg1', type: 'GET_THEME', payload: {} });
+    assert.deepEqual(replies[2].payload, { theme: 'crimson' });
+
+    const mainSource = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'main.js'), 'utf8');
+    assert.match(mainSource, /getTheme:\s*\(\)\s*=>\s*resolveThemeName\(db\.getSetting\('ui\.theme',\s*'dark'\)\)/);
   });
 });

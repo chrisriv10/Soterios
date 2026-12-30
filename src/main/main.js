@@ -995,7 +995,7 @@ app.whenReady().then(async () => {
   const extensionBridge = new ExtensionBridge({
     db,
     eventBus,
-    getTheme: () => db.getSetting('ui.theme', 'system'),
+    getTheme: () => resolveThemeName(db.getSetting('ui.theme', 'dark')),
     getPrivacyMode: () => Boolean(featureFlags.getFlag(db, 'privacyMode', false)),
     openApp: () => {
       if (mainWindow && !mainWindow.isDestroyed()) {

@@ -228,8 +228,13 @@ let desktopNoticeQueue: Promise<void> = Promise.resolve();
 const inFlightDesktopNotices = new Set<string>();
 let permissionReconcileQueue: Promise<void> = Promise.resolve();
 let desktopStatusInFlight: Promise<DesktopStatus> | null = null;
+let desktopStatusInFlightGen = -1;
+let desktopStatusGeneration = 0;
 
 async function clearDesktopPrivacyCache(): Promise<void> {
+  desktopStatusGeneration += 1;
+  desktopStatusInFlight = null;
+  desktopStatusInFlightGen = -1;
   await chrome.storage.session.remove(DESKTOP_PRIVACY_MODE_KEY);
 }
 
@@ -267,28 +272,37 @@ async function refreshDesktopPrivacyMode(
       };
     }
   }
-  if (desktopStatusInFlight) return desktopStatusInFlight;
+  const gen = desktopStatusGeneration;
+  if (desktopStatusInFlight && desktopStatusInFlightGen === gen) return desktopStatusInFlight;
   const current = (async (): Promise<DesktopStatus> => {
     try {
       const res = await sendNativeEnvelope('HELLO');
       if (res.ok && res.payload?.desktopRunning === true) {
         const privacyMode = res.payload.privacyMode === true;
         const capabilities = Array.isArray(res.payload.capabilities) ? res.payload.capabilities.map(String) : [];
-        await chrome.storage.session.set({
-          [DESKTOP_PRIVACY_MODE_KEY]: { active: privacyMode, state: 'connected', capabilities, checkedAt: Date.now() }
-        });
+        if (desktopStatusGeneration === gen) {
+          await chrome.storage.session.set({
+            [DESKTOP_PRIVACY_MODE_KEY]: { active: privacyMode, state: 'connected', capabilities, checkedAt: Date.now() }
+          });
+        }
         return { state: 'connected', privacyMode, capabilities };
       }
     } catch (_) {}
-    await chrome.storage.session.set({
-      [DESKTOP_PRIVACY_MODE_KEY]: { active: false, state: 'standalone', capabilities: [], checkedAt: Date.now() }
-    });
+    if (desktopStatusGeneration === gen) {
+      await chrome.storage.session.set({
+        [DESKTOP_PRIVACY_MODE_KEY]: { active: false, state: 'standalone', capabilities: [], checkedAt: Date.now() }
+      });
+    }
     return { state: 'standalone', privacyMode: false, capabilities: [] };
   })();
   const tracked = current.finally(() => {
-    if (desktopStatusInFlight === tracked) desktopStatusInFlight = null;
+    if (desktopStatusInFlight === tracked) {
+      desktopStatusInFlight = null;
+      desktopStatusInFlightGen = -1;
+    }
   });
   desktopStatusInFlight = tracked;
+  desktopStatusInFlightGen = gen;
   return tracked;
 }
 
@@ -438,7 +452,12 @@ async function handleRequest(request: RuntimeRequest, sender: chrome.runtime.Mes
       next.onboarding.disclosureVersion = DISCLOSURE_VERSION;
       next.onboarding.reuseResetNoticePending = false;
       await setSettings(next);
-      if (providerEnabled(next, 'feed')) void scheduledFeedUpdate(next);
+      if (providerEnabled(next, 'feed')) {
+        void (async () => {
+          if ((await refreshDesktopPrivacyMode(next)).privacyMode) return;
+          await scheduledFeedUpdate(next);
+        })();
+      }
       return { settings: next, providers: await providerDescriptors(next) };
     }
     case 'REQUEST_CONTINUOUS_ACCESS': {

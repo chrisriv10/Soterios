@@ -881,4 +881,87 @@ describe('desktop companion bridge and themed content overlay', () => {
     mediaChangeListener();
     assert.equal(hostAttrs['data-surface'], 'dark');
   });
+
+  it('does not let a stale in-flight HELLO repopulate cache after sharing is disabled', async () => {
+    const resolvers = [];
+    const h = createHarness({
+      permissions: ['nativeMessaging'],
+      origins: ['https://api.pwnedpasswords.com/*'],
+      local: { settingsV2: enabledSettings() },
+    });
+    h.chromeMock.runtime.sendNativeMessage = (host, message) => {
+      h.nativeMessages.push({ host, message });
+      return new Promise((resolve) => { resolvers.push(resolve); });
+    };
+    h.loadBackground();
+    await flush();
+
+    // Start an initial HELLO probe via CHECK_PASSWORD and leave it pending.
+    const staleProbe = h.sendRuntime('CHECK_PASSWORD', { password: 'correct-horse-battery' }, extSender);
+    await flush();
+    assert.equal(resolvers.length, 1);
+
+    // Disable desktop sharing while HELLO is still pending (calls clearDesktopPrivacyCache()).
+    await h.sendRuntime('UPDATE_SETTINGS', { desktop: { sharingEnabled: false } }, extSender);
+    assert.equal('desktopPrivacyModeV2' in h.session.backing, false);
+
+    // Resolving the invalidated probe must not write desktopPrivacyModeV2 back to session storage.
+    resolvers[0]({ ok: true, payload: { desktopRunning: true, privacyMode: true, capabilities: ['privacy-mode'] } });
+    await staleProbe;
+    await flush();
+    assert.equal('desktopPrivacyModeV2' in h.session.backing, false);
+
+    // Re-enabling sharing must issue a fresh HELLO instead of reusing the invalidated probe.
+    await h.sendRuntime('UPDATE_SETTINGS', { desktop: { sharingEnabled: true } }, extSender);
+    const freshProbe = h.sendRuntime('CHECK_PASSWORD', { password: 'correct-horse-battery' }, extSender);
+    await flush();
+    assert.equal(resolvers.length, 2);
+    resolvers[1]({ ok: true, payload: { desktopRunning: true, privacyMode: true, capabilities: ['privacy-mode'] } });
+    const freshResult = await freshProbe;
+    assert.equal(freshResult.payload.serviceState, 'desktop_privacy_mode');
+    assert.equal(h.session.backing.desktopPrivacyModeV2.active, true);
+  });
+
+  it('gates CONFIRM_ONBOARDING feed update behind desktop Privacy Mode', async () => {
+    let privacyMode = true;
+    let helloCount = 0;
+    let fetchCalls = 0;
+    const h = createHarness({
+      permissions: ['nativeMessaging'],
+      origins: ['https://chrisriv10.github.io/*'],
+      local: { settingsV2: enabledSettings() },
+    });
+    h.chromeMock.runtime.sendNativeMessage = async (host, message) => {
+      helloCount += 1;
+      h.nativeMessages.push({ host, message });
+      return { ok: true, payload: { desktopRunning: true, privacyMode, capabilities: ['privacy-mode'] } };
+    };
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async () => { fetchCalls += 1; throw new Error('stop_after_entry'); };
+    try {
+      h.loadBackground();
+      await flush();
+
+      const resPaused = await h.sendRuntime('CONFIRM_ONBOARDING', {
+        hibp: false, feed: true, googleSafeBrowsing: false,
+      }, extSender);
+      assert.equal(resPaused.ok, true);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(helloCount, 1);
+      assert.equal(fetchCalls, 0);
+
+      // Once Privacy Mode is off and cache is cleared, CONFIRM_ONBOARDING proceeds to fetch the feed.
+      privacyMode = false;
+      delete h.session.backing.desktopPrivacyModeV2;
+      const resActive = await h.sendRuntime('CONFIRM_ONBOARDING', {
+        hibp: false, feed: true, googleSafeBrowsing: false,
+      }, extSender);
+      assert.equal(resActive.ok, true);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.equal(helloCount, 2);
+      assert.ok(fetchCalls >= 1);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
