@@ -179,6 +179,24 @@ function flush() {
   return new Promise((resolve) => setTimeout(resolve, 25));
 }
 
+// Wait until an observable condition holds instead of sleeping a fixed
+// wall-clock interval. Handler chains progress through several async hops
+// (storage, crypto digests for threat-feed tokens, the serialized desktop
+// notice queue) whose latency grows under parallel-suite load, so a fixed
+// flush() can expire before the handlers reach the awaited state. The
+// deadline only bounds the wait; callers still assert the exact expected
+// state afterwards, so a condition that never holds fails the assertion.
+function waitFor(predicate, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    const deadline = Date.now() + timeoutMs;
+    const poll = () => {
+      if (predicate() || Date.now() >= deadline) resolve();
+      else setTimeout(poll, 1);
+    };
+    poll();
+  });
+}
+
 describe('browser extension sender privilege boundary', () => {
   it('distinguishes popup and extension tabs from content scripts and spoofed senders', () => {
     const h = createHarness();
@@ -568,7 +586,10 @@ describe('MV3 service-worker lifecycle', () => {
     const pA1 = h.sendRuntime('CHECK_SITE', {}, senderA);
     const pA2 = h.sendRuntime('CHECK_SITE', {}, senderA);
     const pB = h.sendRuntime('CHECK_SITE', {}, senderB);
-    await flush();
+    // The handlers reach sendNativeMessage only after initialization and
+    // several async hops; wait for that observable state rather than a
+    // fixed flush() interval, which can expire first under suite load.
+    await waitFor(() => h.nativeMessages.length >= 2);
 
     // Same-key overlap sent only once; different-key overlap sent concurrently.
     assert.equal(h.nativeMessages.length, 2);
