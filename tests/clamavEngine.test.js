@@ -380,6 +380,57 @@ describe('ClamAVEngine', () => {
       clearTimeout(keepAlive);
     }
   });
+
+  it('resolves an app.asar baseDir to the app.asar.unpacked directory', () => {
+    // Packaged layout: the real executables live under app.asar.unpacked,
+    // while fs lookups through the virtual app.asar path still "succeed"
+    // under Electron's asar redirection. spawn() is not redirected, so the
+    // engine must resolve to the unpacked directory.
+    const unpackedDir = path.join(tmp, 'resources', 'app.asar.unpacked', 'assets', 'clamav');
+    fs.mkdirSync(unpackedDir, { recursive: true });
+    fs.writeFileSync(path.join(unpackedDir, 'clamscan.exe'), 'mock');
+    fs.writeFileSync(path.join(unpackedDir, 'freshclam.exe'), 'mock');
+    const asarDir = path.join(tmp, 'resources', 'app.asar', 'assets', 'clamav');
+    const engine = new ClamAVEngine({ baseDir: asarDir });
+    assert.equal(engine.baseDir, unpackedDir);
+    assert.equal(engine.clamscanPath, path.join(unpackedDir, 'clamscan.exe'));
+    assert.equal(engine.freshclamPath, path.join(unpackedDir, 'freshclam.exe'));
+  });
+
+  it('spawns freshclam from app.asar.unpacked when baseDir is an asar path', async () => {
+    const unpackedDir = path.join(tmp, 'resources', 'app.asar.unpacked', 'assets', 'clamav');
+    fs.mkdirSync(unpackedDir, { recursive: true });
+    fs.writeFileSync(path.join(unpackedDir, 'clamscan.exe'), 'mock');
+    fs.writeFileSync(path.join(unpackedDir, 'freshclam.exe'), 'mock');
+    const engine = new ClamAVEngine({
+      baseDir: path.join(tmp, 'resources', 'app.asar', 'assets', 'clamav')
+    });
+    const result = await engine.updateDefinitions();
+    assert.equal(result.success, true);
+    assert.equal(mockSpawnArgs.length, 1);
+    assert.equal(mockSpawnArgs[0].exe, path.join(unpackedDir, 'freshclam.exe'));
+    assert.equal(mockSpawnArgs[0].options.cwd, unpackedDir);
+  });
+
+  it('leaves plain and already-unpacked baseDirs unchanged', () => {
+    const plain = new ClamAVEngine({ baseDir: path.join(tmp, 'clamav') });
+    assert.equal(plain.baseDir, path.join(tmp, 'clamav'));
+
+    const unpackedDir = path.join(tmp, 'resources', 'app.asar.unpacked', 'assets', 'clamav');
+    fs.mkdirSync(unpackedDir, { recursive: true });
+    fs.writeFileSync(path.join(unpackedDir, 'clamscan.exe'), 'mock');
+    const unpacked = new ClamAVEngine({ baseDir: unpackedDir });
+    assert.equal(unpacked.baseDir, unpackedDir);
+
+    assert.equal(
+      ClamAVEngine.toUnpackedPath(path.join(tmp, 'app.asar')),
+      path.join(tmp, 'app.asar.unpacked')
+    );
+    assert.equal(
+      ClamAVEngine.toUnpackedPath(path.join(tmp, 'app.asar.unpacked')),
+      path.join(tmp, 'app.asar.unpacked')
+    );
+  });
 });
 
 describe('ClamAVEngine exit-code semantics (BUG-5)', () => {
