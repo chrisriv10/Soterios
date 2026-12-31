@@ -430,6 +430,13 @@ describe('ClamAVEngine', () => {
       ClamAVEngine.toUnpackedPath(path.join(tmp, 'app.asar.unpacked')),
       path.join(tmp, 'app.asar.unpacked')
     );
+    // Only a whole `app.asar` segment is rewritten — not a longer name
+    // ending in that suffix, and a bare `app.asar` segment still matches.
+    assert.equal(
+      ClamAVEngine.toUnpackedPath(path.join(tmp, 'myapp.asar', 'clamav')),
+      path.join(tmp, 'myapp.asar', 'clamav')
+    );
+    assert.equal(ClamAVEngine.toUnpackedPath('app.asar'), 'app.asar.unpacked');
   });
 });
 

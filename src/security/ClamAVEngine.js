@@ -21,12 +21,12 @@ const DEFAULT_UPDATE_TIMEOUT_MS = 300000;
 // even though fs.existsSync() returns true for it. electron-builder places
 // `assets/clamav/**` in `app.asar.unpacked` (see asarUnpack in package.json),
 // so point every candidate at that real path. Already-unpacked paths and
-// plain filesystem paths (development) are left unchanged: the lookahead
-// requires `app.asar` to be a whole final segment, so `app.asar.unpacked`
-// is not matched.
+// plain filesystem paths (development) are left unchanged: both boundaries
+// require `app.asar` to be a whole path segment, so `app.asar.unpacked`
+// and names like `myapp.asar` are not matched.
 function toUnpackedPath(dir) {
   if (typeof dir !== 'string' || !dir) return dir;
-  return dir.replace(/app\.asar(?=$|[\\/])/i, 'app.asar.unpacked');
+  return dir.replace(/(^|[\\/])app\.asar(?=$|[\\/])/i, '$1app.asar.unpacked');
 }
 
 class ClamAVEngine {
