@@ -3,6 +3,7 @@ import {
   SettingsV2, isThemeKey
 } from './contracts';
 import { normalizeDisabledSites, normalizeExceptionHostname } from './adblock';
+import { isLegacySuffixDomain } from './domains';
 
 export const SETTINGS_KEY = 'settingsV2';
 export const DISPLAY_KEY = 'displaySettingsV2';
@@ -15,7 +16,8 @@ export const DEFAULT_SETTINGS: SettingsV2 = {
   onboarding: {
     disclosureVersion: DISCLOSURE_VERSION,
     confirmedAt: null,
-    reuseResetNoticePending: false
+    reuseResetNoticePending: false,
+    legacyPauseNoticePending: false
   },
   continuousAccess: false,
   credentialProtection: true,
@@ -62,7 +64,16 @@ export function migrateSettings(local: Record<string, unknown>, sync: Record<str
     // value but keep blocking off unless the user explicitly enabled it.
     settings.adTrackerProtection = normalizeAdTrackerProtection(current.adTrackerProtection);
     settings.filteringControls = normalizeFilteringControls(current.filteringControls);
-    settings.sites = current.sites && typeof current.sites === 'object' ? current.sites : {};
+    settings.sites = current.sites && typeof current.sites === 'object' ? { ...current.sites } : {};
+    // Pauses stored under a bare newly covered suffix (e.g. 'co.kr') were
+    // recorded for one unknown site under that suffix. They cannot be mapped
+    // to that site, and keeping them would either never match again or, if
+    // matched by suffix, pause every site under it. Clear only those entries
+    // and flag a notice so the pause is not silently invalidated; every
+    // other site entry and preference is preserved.
+    const legacyPauses = Object.keys(settings.sites).filter(isLegacySuffixDomain);
+    for (const domain of legacyPauses) delete settings.sites[domain];
+    if (legacyPauses.length) settings.onboarding.legacyPauseNoticePending = true;
   } else {
     const privacyMode = local.privacyMode ?? sync.privacyMode;
     const hibpEnabled = local.hibpEnabled ?? sync.hibpEnabled;

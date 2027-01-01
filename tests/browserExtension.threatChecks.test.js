@@ -51,6 +51,29 @@ test('official Microsoft Outlook and account hosts are not reported as brand imp
 
 test('migration suspends all online requests until the new disclosure is confirmed', () => { const migration = migrateSettings({ privacyMode: false, reuseMap: { old: true }, safeBrowsingApiKey: 'local-key' }, { theme: 'aurora', safeBrowsingApiKey: 'sync-key' }); assert.equal(migration.settings.onboarding.confirmedAt, null); assert.equal(migration.settings.onlineServices.hibp, true); assert.equal(providerEnabled(migration.settings, 'hibp'), false); assert.equal(migration.settings.onboarding.reuseResetNoticePending, true); assert.equal(migration.display.theme, 'aurora'); assert.equal(migration.googleKey, 'local-key'); assert.ok(migration.deleteLocalKeys.includes('reuseMap')); assert.ok(migration.deleteSyncKeys.includes('safeBrowsingApiKey')); });
 
+test('migration clears legacy suffix-wide pauses with a notice and preserves everything else', () => {
+  const current = {
+    version: 2,
+    credentialProtection: false,
+    onboarding: { disclosureVersion: 3, confirmedAt: '2026-01-01T00:00:00.000Z', reuseResetNoticePending: false },
+    sites: {
+      'co.kr': { pausedUntil: null, createdAt: '2026-01-01T00:00:00.000Z' },
+      'gov.uk': { pausedUntil: '2999-01-01T00:00:00.000Z', createdAt: '2026-01-01T00:00:00.000Z' },
+      'a.co.kr': { pausedUntil: null, createdAt: '2026-01-01T00:00:00.000Z' },
+      'example.com': { pausedUntil: null, createdAt: '2026-01-01T00:00:00.000Z' },
+      'example.co.uk': { pausedUntil: null, createdAt: '2026-01-01T00:00:00.000Z' }
+    }
+  };
+  const { settings } = migrateSettings({ settingsV2: current }, {});
+  assert.deepEqual(Object.keys(settings.sites).sort(), ['a.co.kr', 'example.co.uk', 'example.com']);
+  assert.equal(settings.onboarding.legacyPauseNoticePending, true);
+  assert.equal(settings.credentialProtection, false);
+  assert.equal(settings.onboarding.confirmedAt, '2026-01-01T00:00:00.000Z');
+  // A second migration over the cleaned settings raises no new notice state.
+  const again = migrateSettings({ settingsV2: settings }, {}).settings;
+  assert.deepEqual(Object.keys(again.sites).sort(), ['a.co.kr', 'example.co.uk', 'example.com']);
+});
+
 test('30-day findings retention removes old records and caps local history', () => { const now = Date.parse('2026-08-15T00:00:00Z'); const fresh = { id: '1', timestamp: '2026-08-14T00:00:00Z', category: 'phishing', severity: 'danger', domain: 'example.com', reasonCodes: ['X'], resolution: 'open' }; const old = { ...fresh, id: '2', timestamp: '2026-06-01T00:00:00Z' }; assert.deepEqual(pruneHistory([old, fresh], now).map((event) => event.id), ['1']); });
 
 test('feed manifests require a valid Ed25519 signature and reject unsigned data', async () => { const { privateKey, publicKey } = generateKeyPairSync('ed25519'); const manifest = { schema: 1, version: 7, generatedAt: '2026-08-15T00:00:00.000Z', expiresAt: '2026-08-16T00:00:00.000Z', shards: [{ id: 'ab', file: 'ab.json', sha256: 'a'.repeat(64), count: 1 }] }; const payload = Buffer.from(JSON.stringify({ schema: manifest.schema, version: manifest.version, generatedAt: manifest.generatedAt, expiresAt: manifest.expiresAt, shards: manifest.shards })); manifest.signature = sign(null, payload, privateKey).toString('base64'); const spki = publicKey.export({ type: 'spki', format: 'der' }).toString('base64'); assert.equal(await verifyFeedManifest(manifest, spki), true); assert.equal(await verifyFeedManifest({ ...manifest, signature: undefined }, spki), false); });

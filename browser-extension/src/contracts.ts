@@ -36,6 +36,7 @@ export interface SettingsV2 {
     disclosureVersion: 3;
     confirmedAt: string | null;
     reuseResetNoticePending: boolean;
+    legacyPauseNoticePending?: boolean;
   };
   continuousAccess: boolean;
   credentialProtection: boolean;

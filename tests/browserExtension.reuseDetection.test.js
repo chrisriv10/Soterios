@@ -22,6 +22,26 @@ test('registrable-domain comparison keeps distinct sites under multi-part ccTLD 
 });
 test('registrable-domain comparison falls back to the last two labels for unknown suffixes', () => { assert.equal(registrableDomain('a.co.kr'), 'a.co.kr'); assert.equal(registrableDomain('co.kr'), 'co.kr'); assert.equal(registrableDomain('sub.example.unknown'), 'example.unknown'); assert.equal(registrableDomain('example.unknown'), 'example.unknown'); });
 test('reuse detection treats distinct sites under a multi-part suffix as different domains', async () => { assert.equal((await checkAndRememberReuse('secret value', 'login.a.co.kr')).reused, false); assert.equal((await checkAndRememberReuse('secret value', 'account.a.co.kr')).reused, false); const result = await checkAndRememberReuse('secret value', 'login.b.co.kr'); assert.equal(result.reused, true); assert.deepEqual(result.domains, ['a.co.kr']); });
+test('legacy bare-suffix reuse entries do not warn falsely and are removed from storage', async () => {
+  const token = await credentialReuseToken('legacy secret');
+  values[`reuse:${token}`] = ['co.kr'];
+  const first = await checkAndRememberReuse('legacy secret', 'login.b.co.kr');
+  assert.equal(first.reused, false);
+  assert.deepEqual(first.domains, []);
+  assert.deepEqual(values[`reuse:${token}`], ['b.co.kr']);
+  // Genuine same-suffix reuse is still detected after the cleanup.
+  const second = await checkAndRememberReuse('legacy secret', 'login.a.co.kr');
+  assert.equal(second.reused, true);
+  assert.deepEqual(second.domains, ['b.co.kr']);
+});
+test('legacy cleanup preserves unrelated reuse records', async () => {
+  const token = await credentialReuseToken('mixed secret');
+  values[`reuse:${token}`] = ['gov.uk', 'example.com'];
+  const result = await checkAndRememberReuse('mixed secret', 'login.a.gov.uk');
+  assert.equal(result.reused, true);
+  assert.deepEqual(result.domains, ['example.com']);
+  assert.deepEqual(values[`reuse:${token}`], ['example.com', 'a.gov.uk']);
+});
 test('URL canonicalization removes fragments, queries, duplicate slashes, and a trailing slash', () => { assert.equal(canonicalSiteToken('HTTPS://Example.COM//login/?token=secret#x'), 'https://example.com/login'); assert.equal(isIpLiteral('[2001:db8::1]'), true); });
 test('reuse tokens are keyed per install and never equal a raw SHA-256 hash', async () => { const first = await credentialReuseToken('same password'); assert.match(first, /^[0-9A-F]{64}$/); values = {}; const second = await credentialReuseToken('same password'); assert.notEqual(first, second); });
 test('reuse detection compares registrable sites, not raw hostnames', async () => { assert.equal((await checkAndRememberReuse('secret value', 'login.example.com')).reused, false); assert.equal((await checkAndRememberReuse('secret value', 'account.example.com')).reused, false); const result = await checkAndRememberReuse('secret value', 'other.test'); assert.equal(result.reused, true); assert.deepEqual(result.domains, ['example.com']); });

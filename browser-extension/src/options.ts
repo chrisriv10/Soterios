@@ -28,6 +28,8 @@ function renderProviders(providers: ProviderDescriptor[]): void {
 }
 
 function renderSites(): void {
+  const notice = document.getElementById('legacy-pause-notice');
+  if (notice) notice.hidden = !settings.onboarding.legacyPauseNoticePending;
   const container = document.getElementById('sites-list')!; container.replaceChildren();
   const entries = Object.entries(settings.sites).filter(([, rule]) => rule.pausedUntil === null || Date.parse(rule.pausedUntil) > Date.now());
   if (!entries.length) { const empty = document.createElement('div'); empty.className = 'empty'; empty.textContent = 'No paused sites.'; container.appendChild(empty); return; }
@@ -296,6 +298,7 @@ async function refresh(): Promise<void> {
 }
 
 document.getElementById('credential-protection')!.addEventListener('change', (event) => void update({ credentialProtection: (event.target as HTMLInputElement).checked }));
+document.getElementById('legacy-pause-dismiss')?.addEventListener('click', async () => { await update({ onboarding: { legacyPauseNoticePending: false } }); renderSites(); });
 document.getElementById('adblock-opt-enabled')!.addEventListener('change', (event) => void updateAdblock({ enabled: (event.target as HTMLInputElement).checked }));
 document.getElementById('adblock-opt-ads')!.addEventListener('change', (event) => void updateAdblock({ blockAds: (event.target as HTMLInputElement).checked }));
 document.getElementById('adblock-opt-trackers')!.addEventListener('change', (event) => void updateAdblock({ blockTrackers: (event.target as HTMLInputElement).checked }));
