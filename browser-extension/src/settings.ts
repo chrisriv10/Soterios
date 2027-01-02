@@ -3,6 +3,7 @@ import {
   SettingsV2, isThemeKey
 } from './contracts';
 import { normalizeDisabledSites, normalizeExceptionHostname } from './adblock';
+import { isLegacySuffixDomain } from './domains';
 
 export const SETTINGS_KEY = 'settingsV2';
 export const DISPLAY_KEY = 'displaySettingsV2';
@@ -15,7 +16,9 @@ export const DEFAULT_SETTINGS: SettingsV2 = {
   onboarding: {
     disclosureVersion: DISCLOSURE_VERSION,
     confirmedAt: null,
-    reuseResetNoticePending: false
+    reuseResetNoticePending: false,
+    legacyPauseNoticePending: false,
+    legacyPauseMigrationDone: false
   },
   continuousAccess: false,
   credentialProtection: true,
@@ -62,7 +65,23 @@ export function migrateSettings(local: Record<string, unknown>, sync: Record<str
     // value but keep blocking off unless the user explicitly enabled it.
     settings.adTrackerProtection = normalizeAdTrackerProtection(current.adTrackerProtection);
     settings.filteringControls = normalizeFilteringControls(current.filteringControls);
-    settings.sites = current.sites && typeof current.sites === 'object' ? current.sites : {};
+    settings.sites = current.sites && typeof current.sites === 'object' ? { ...current.sites } : {};
+    // Pauses stored under a bare newly covered suffix (e.g. 'co.kr') were
+    // recorded for one unknown site under that suffix. They cannot be mapped
+    // to that site, and keeping them would either never match again or, if
+    // matched by suffix, pause every site under it. Clear only those entries
+    // and flag a notice so the pause is not silently invalidated; every
+    // other site entry and preference is preserved.
+    // One-time only: migrateSettings runs on every getSettings(), so gate
+    // the clearing behind a persisted flag. Without it, a bare-suffix pause
+    // saved after upgrade (e.g. pausing 'gov.uk' itself) would be deleted
+    // on the next read and the notice re-raised.
+    if (!settings.onboarding.legacyPauseMigrationDone) {
+      const legacyPauses = Object.keys(settings.sites).filter(isLegacySuffixDomain);
+      for (const domain of legacyPauses) delete settings.sites[domain];
+      if (legacyPauses.length) settings.onboarding.legacyPauseNoticePending = true;
+      settings.onboarding.legacyPauseMigrationDone = true;
+    }
   } else {
     const privacyMode = local.privacyMode ?? sync.privacyMode;
     const hibpEnabled = local.hibpEnabled ?? sync.hibpEnabled;
@@ -73,6 +92,8 @@ export function migrateSettings(local: Record<string, unknown>, sync: Record<str
     settings.onlineServices.googleSafeBrowsing = safeBrowsingEnabled === true;
     settings.credentialProtection = local.enabled !== false && sync.enabled !== false;
     settings.onboarding.reuseResetNoticePending = Boolean(local.reuseMap || local.passwordHashes);
+    // Fresh / pre-v2 installs have no legacy suffix pauses to clear.
+    settings.onboarding.legacyPauseMigrationDone = true;
   }
 
   const priorDisplay = sync[DISPLAY_KEY] as Partial<DisplaySettings> | undefined;

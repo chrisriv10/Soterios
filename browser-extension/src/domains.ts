@@ -1,7 +1,23 @@
+// Suffixes added after stored pauses/reuse records already existed. Before
+// they were covered, registrableDomain('a.co.kr') returned the bare suffix
+// 'co.kr', so legacy stored entries keyed by one of these suffixes do not
+// identify a single site and must be migrated rather than matched as-is.
+export const NEWLY_COVERED_TWO_LEVEL_SUFFIXES = new Set([
+  'gov.uk', 'me.uk', 'edu.au', 'gov.au', 'net.nz', 'co.kr', 'com.ar', 'co.il',
+  'co.id', 'com.hk', 'co.th', 'com.my', 'com.ph', 'com.vn', 'com.ua', 'com.pe',
+  'com.co', 'com.ng', 'co.ke'
+]);
+
 const COMMON_TWO_LEVEL_SUFFIXES = new Set([
   'co.uk', 'org.uk', 'ac.uk', 'com.au', 'net.au', 'org.au', 'co.nz', 'co.jp',
-  'com.br', 'com.mx', 'com.sg', 'com.tr', 'co.in', 'co.za', 'com.cn', 'com.tw'
+  'com.br', 'com.mx', 'com.sg', 'com.tr', 'co.in', 'co.za', 'com.cn', 'com.tw',
+  ...NEWLY_COVERED_TWO_LEVEL_SUFFIXES
 ]);
+
+/** Whether a stored domain is a bare newly covered suffix (a legacy key). */
+export function isLegacySuffixDomain(domain: string): boolean {
+  return NEWLY_COVERED_TWO_LEVEL_SUFFIXES.has(normalizeHostname(domain));
+}
 
 export function normalizeHostname(input: string): string {
   return input.trim().toLowerCase().replace(/^\.+|\.+$/g, '');

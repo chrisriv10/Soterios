@@ -481,6 +481,11 @@ async function applySettingsPatchUnlocked(payload: unknown): Promise<SettingsV2>
   if (patch.filteringControls && typeof patch.filteringControls === 'object') {
     next.filteringControls = applyFilteringControlsPatch(next.filteringControls, patch.filteringControls);
   }
+  // The legacy-pause notice can only be dismissed, never raised by a patch.
+  if (patch.onboarding && typeof patch.onboarding === 'object'
+    && (patch.onboarding as Record<string, unknown>).legacyPauseNoticePending === false) {
+    next.onboarding.legacyPauseNoticePending = false;
+  }
 
   // Persist the network gate before cancelling/removing permissions so alarms
   // and restarted workers observe the disabled state immediately.

@@ -1,5 +1,5 @@
 import { HMAC_SECRET_KEY } from './settings';
-import { registrableDomain } from './domains';
+import { isLegacySuffixDomain, registrableDomain } from './domains';
 
 export interface StrengthResult {
   score: 0 | 1 | 2 | 3 | 4;
@@ -127,7 +127,14 @@ export async function checkAndRememberReuse(password: string, hostname: string):
   const domain = registrableDomain(hostname);
   const storageKey = `reuse:${token}`;
   const stored = await chrome.storage.local.get(storageKey);
-  const prior = Array.isArray(stored[storageKey]) ? stored[storageKey].filter((value: unknown) => typeof value === 'string') : [];
+  // Drop legacy bare-suffix entries (e.g. 'co.kr' recorded before that suffix
+  // was covered): they cannot identify the original site, so keeping them
+  // would warn falsely on every other site under the suffix. The cleaned
+  // list is persisted below, so stale values do not linger in storage.
+  const prior = Array.isArray(stored[storageKey])
+    ? stored[storageKey].filter((value: unknown): value is string =>
+      typeof value === 'string' && (!isLegacySuffixDomain(value) || value === domain))
+    : [];
   const domains = Array.from(new Set([...prior, domain])).slice(-20);
   await chrome.storage.local.set({ [storageKey]: domains });
   return { reused: prior.some((value: string) => value !== domain), domains: prior.filter((value: string) => value !== domain) };
