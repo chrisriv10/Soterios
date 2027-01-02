@@ -37,6 +37,7 @@ export interface SettingsV2 {
     confirmedAt: string | null;
     reuseResetNoticePending: boolean;
     legacyPauseNoticePending?: boolean;
+    legacyPauseMigrationDone?: boolean;
   };
   continuousAccess: boolean;
   credentialProtection: boolean;

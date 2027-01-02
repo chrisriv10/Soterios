@@ -17,7 +17,8 @@ export const DEFAULT_SETTINGS: SettingsV2 = {
     disclosureVersion: DISCLOSURE_VERSION,
     confirmedAt: null,
     reuseResetNoticePending: false,
-    legacyPauseNoticePending: false
+    legacyPauseNoticePending: false,
+    legacyPauseMigrationDone: false
   },
   continuousAccess: false,
   credentialProtection: true,
@@ -71,9 +72,16 @@ export function migrateSettings(local: Record<string, unknown>, sync: Record<str
     // matched by suffix, pause every site under it. Clear only those entries
     // and flag a notice so the pause is not silently invalidated; every
     // other site entry and preference is preserved.
-    const legacyPauses = Object.keys(settings.sites).filter(isLegacySuffixDomain);
-    for (const domain of legacyPauses) delete settings.sites[domain];
-    if (legacyPauses.length) settings.onboarding.legacyPauseNoticePending = true;
+    // One-time only: migrateSettings runs on every getSettings(), so gate
+    // the clearing behind a persisted flag. Without it, a bare-suffix pause
+    // saved after upgrade (e.g. pausing 'gov.uk' itself) would be deleted
+    // on the next read and the notice re-raised.
+    if (!settings.onboarding.legacyPauseMigrationDone) {
+      const legacyPauses = Object.keys(settings.sites).filter(isLegacySuffixDomain);
+      for (const domain of legacyPauses) delete settings.sites[domain];
+      if (legacyPauses.length) settings.onboarding.legacyPauseNoticePending = true;
+      settings.onboarding.legacyPauseMigrationDone = true;
+    }
   } else {
     const privacyMode = local.privacyMode ?? sync.privacyMode;
     const hibpEnabled = local.hibpEnabled ?? sync.hibpEnabled;
@@ -84,6 +92,8 @@ export function migrateSettings(local: Record<string, unknown>, sync: Record<str
     settings.onlineServices.googleSafeBrowsing = safeBrowsingEnabled === true;
     settings.credentialProtection = local.enabled !== false && sync.enabled !== false;
     settings.onboarding.reuseResetNoticePending = Boolean(local.reuseMap || local.passwordHashes);
+    // Fresh / pre-v2 installs have no legacy suffix pauses to clear.
+    settings.onboarding.legacyPauseMigrationDone = true;
   }
 
   const priorDisplay = sync[DISPLAY_KEY] as Partial<DisplaySettings> | undefined;

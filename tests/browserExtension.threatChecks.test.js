@@ -69,9 +69,16 @@ test('migration clears legacy suffix-wide pauses with a notice and preserves eve
   assert.equal(settings.onboarding.legacyPauseNoticePending, true);
   assert.equal(settings.credentialProtection, false);
   assert.equal(settings.onboarding.confirmedAt, '2026-01-01T00:00:00.000Z');
+  assert.equal(settings.onboarding.legacyPauseMigrationDone, true);
   // A second migration over the cleaned settings raises no new notice state.
   const again = migrateSettings({ settingsV2: settings }, {}).settings;
   assert.deepEqual(Object.keys(again.sites).sort(), ['a.co.kr', 'example.co.uk', 'example.com']);
+  // Regression: a bare-suffix pause saved AFTER the one-time migration
+  // (pausing 'gov.uk' itself) must survive later reads, with no new notice.
+  const repaused = { ...settings, onboarding: { ...settings.onboarding, legacyPauseNoticePending: false }, sites: { ...settings.sites, 'gov.uk': { pausedUntil: null, createdAt: '2026-01-02T00:00:00.000Z' } } };
+  const after = migrateSettings({ settingsV2: repaused }, {}).settings;
+  assert.ok(after.sites['gov.uk']);
+  assert.equal(after.onboarding.legacyPauseNoticePending, false);
 });
 
 test('30-day findings retention removes old records and caps local history', () => { const now = Date.parse('2026-08-15T00:00:00Z'); const fresh = { id: '1', timestamp: '2026-08-14T00:00:00Z', category: 'phishing', severity: 'danger', domain: 'example.com', reasonCodes: ['X'], resolution: 'open' }; const old = { ...fresh, id: '2', timestamp: '2026-06-01T00:00:00Z' }; assert.deepEqual(pruneHistory([old, fresh], now).map((event) => event.id), ['1']); });
