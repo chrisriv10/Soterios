@@ -1,10 +1,7 @@
 const { ipcMain, dialog, BrowserWindow } = require('electron');
-const path = require('path');
+const net = require('net');
 const fs = require('fs');
 const { requestText } = require('../ipc/_shared');
-const {
-  isPathInScanReportsDir,
-} = require('../../security/reportExport');
 const featureFlags = require('../../core/featureFlags');
 
 const VALID_FIREWALL_PROFILES = ['Domain', 'Private', 'Public'];
@@ -14,9 +11,7 @@ function isValidFirewallProfile(name) {
 }
 
 function isValidIp(ip) {
-  const v4 = /^(\d{1,3}\.){3}\d{1,3}$/;
-  const v6 = /^[0-9a-fA-F:]+$/;
-  return v4.test(ip) || (v6.test(ip) && ip.includes(':'));
+  return typeof ip === 'string' && net.isIP(ip.trim()) !== 0;
 }
 
 function register(mainWindow, { db, firewallManager }) {
@@ -115,9 +110,9 @@ function register(mainWindow, { db, firewallManager }) {
   });
 
   ipcMain.handle('firewall:trustConnection', (_event, ip) => {
-    if (!ip || !isValidIp(ip)) throw new Error('Invalid address.');
+    if (!isValidIp(ip)) throw new Error('Invalid address.');
     const current = db.getSetting(TRUSTED_IPS_KEY, []);
-    if (!current.includes(ip)) current.push(ip);
+    if (!current.includes(ip.trim())) current.push(ip.trim());
     db.setSetting(TRUSTED_IPS_KEY, current);
     return current;
   });
@@ -133,8 +128,8 @@ function register(mainWindow, { db, firewallManager }) {
     if (featureFlags.getFlag(db, 'feature.privacyMode', false) || !featureFlags.getFlag(db, 'feature.externalLookups', true)) {
       throw new Error('WHOIS lookup is disabled while Privacy Mode or external lookups are off.');
     }
-    if (!ip || !isValidIp(ip)) throw new Error('Invalid address.');
-    const res = await requestText(`https://ipwho.is/${encodeURIComponent(ip)}`);
+    if (!isValidIp(ip)) throw new Error('Invalid address.');
+    const res = await requestText(`https://ipwho.is/${encodeURIComponent(ip.trim())}`);
     if (res.statusCode !== 200) throw new Error(`WHOIS lookup failed (${res.statusCode}).`);
     const data = JSON.parse(res.body || '{}');
     if (data.success === false) return { found: false };

@@ -15,6 +15,20 @@ const DEFAULT_SCAN_INACTIVITY_TIMEOUT_MS = 3600000; // 60 min default; ScanEngin
 // still hang (e.g. stuck DNS); cap the whole update so it always resolves.
 const DEFAULT_UPDATE_TIMEOUT_MS = 300000;
 
+// Executables inside an Electron asar archive can be stat'ed/read through
+// Electron's fs redirection, but child_process.spawn is not redirected:
+// spawning `...\\app.asar\\assets\\clamav\\freshclam.exe` fails with ENOENT
+// even though fs.existsSync() returns true for it. electron-builder places
+// `assets/clamav/**` in `app.asar.unpacked` (see asarUnpack in package.json),
+// so point every candidate at that real path. Already-unpacked paths and
+// plain filesystem paths (development) are left unchanged: both boundaries
+// require `app.asar` to be a whole path segment, so `app.asar.unpacked`
+// and names like `myapp.asar` are not matched.
+function toUnpackedPath(dir) {
+  if (typeof dir !== 'string' || !dir) return dir;
+  return dir.replace(/(^|[\\/])app\.asar(?=$|[\\/])/i, '$1app.asar.unpacked');
+}
+
 class ClamAVEngine {
   constructor(options = {}) {
     const candidates = [
@@ -22,7 +36,7 @@ class ClamAVEngine {
       process.resourcesPath ? path.join(process.resourcesPath, 'assets', 'clamav') : null,
       process.resourcesPath ? path.join(process.resourcesPath, 'app.asar.unpacked', 'assets', 'clamav') : null,
       path.join(__dirname, '..', '..', 'assets', 'clamav')
-    ].filter(Boolean);
+    ].filter(Boolean).map(toUnpackedPath);
 
     this.baseDir = candidates.find(dir => fs.existsSync(path.join(dir, 'clamscan.exe'))) || candidates[candidates.length - 1];
     this.clamscanPath = path.join(this.baseDir, 'clamscan.exe');
@@ -412,5 +426,7 @@ class ClamAVEngine {
     return killed;
   }
 }
+
+ClamAVEngine.toUnpackedPath = toUnpackedPath;
 
 module.exports = ClamAVEngine;

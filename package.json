@@ -52,8 +52,40 @@
   },
   "overrides": {
     "electron-updater": {
-      "semver": "^7.8.6"
-    }
+      "semver": "^7.8.6",
+      "js-yaml": "^4.3.3"
+    },
+    "tar": "^8.1.4",
+    "semver@~7.7.3": "^7.8.6",
+    "app-builder-lib": {
+      "js-yaml": "^4.3.3"
+    },
+    "builder-util": {
+      "js-yaml": "^4.3.3"
+    },
+    "dmg-builder": {
+      "js-yaml": "^4.3.3"
+    },
+    "@istanbuljs/load-nyc-config": {
+      "js-yaml": "^3.15.3"
+    },
+    "minimatch@^9.0.3": "^11.0.8",
+    "minimatch@^9.0.4": "^11.0.8",
+    "minimatch@^10.2.2": "^11.0.8",
+    "minimatch@^10.2.5": "^11.0.8",
+    "@jest/reporters": {
+      "glob": "^15.0.14"
+    },
+    "jest-config": {
+      "glob": "^15.0.14"
+    },
+    "jest-runtime": {
+      "glob": "^15.0.14"
+    },
+    "test-exclude": {
+      "glob": "^15.0.14"
+    },
+    "node-gyp@^12.2.0": "^13.2.0"
   },
   "devDependencies": {
     "@electron/rebuild": "^4.2.1",
